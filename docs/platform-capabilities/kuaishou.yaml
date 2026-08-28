@@ -1,0 +1,31 @@
+platform: kuaishou
+verified_at: 2026-08-28T00:00:00+08:00
+next_review_at: 2026-09-28T00:00:00+08:00
+developer_entity: 待填写
+application_type: 网站或移动应用，待控制台确认
+account_type: 待填写
+official_sources:
+  - url: https://open.kuaishou.com/platform/resourceCenter
+    note: 官方资源中心
+  - url: https://open.kuaishou.com/platform/openApi?menu=13
+    note: 官方 OAuth 入口
+  - url: https://open.kuaishou.com/platform/openApi?menu=20
+    note: 官方视频创建入口
+approved_scopes: []
+capabilities:
+  - name: OWN_CONTENT_READ
+    support: conditional
+    constraints:
+      reason: 尚未完成应用审核与真实账号联调
+  - name: IMMEDIATE_PUBLISH
+    support: conditional
+    constraints:
+      reason: 尚未完成应用审核与真实账号联调
+  - name: MANUAL_EXPORT_IMPORT
+    support: manual
+    constraints: {}
+real_account_test:
+  status: not_started
+  evidence: reports/CreatorOS-平台能力与纵向MVP-测试报告.xlsx
+notes:
+  - 首个 MVP 不实现快手自动发布。

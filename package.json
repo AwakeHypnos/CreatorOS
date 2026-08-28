@@ -1,0 +1,12 @@
+{
+  "name": "creatoros",
+  "private": true,
+  "packageManager": "pnpm@11.19.0",
+  "scripts": {
+    "dev:web": "pnpm --filter @creatoros/web dev",
+    "build:web": "pnpm --filter @creatoros/web build",
+    "lint:web": "pnpm --filter @creatoros/web lint",
+    "test:web": "pnpm --filter @creatoros/web test",
+    "test:e2e": "pnpm --filter @creatoros/web test:e2e"
+  }
+}

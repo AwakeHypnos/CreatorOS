@@ -1,0 +1,40 @@
+name: CreatorOS CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v9
+        with:
+          python-version: "3.12"
+      - run: uv sync --project backend --all-groups --frozen
+      - run: uv run --project backend ruff check backend/src backend/tests
+      - run: uv run --project backend pytest backend/tests --cov=creatoros --cov-report=term-missing
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint:web
+      - run: pnpm test:web
+      - run: pnpm build:web
+
+  compose-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker compose -f infra/compose/compose.yaml config --quiet

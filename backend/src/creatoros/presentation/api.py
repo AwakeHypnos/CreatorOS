@@ -1,0 +1,592 @@
+"""CreatorOS 纵向 MVP HTTP 路由。"""
+
+import csv
+import io
+from datetime import datetime
+from typing import Annotated, Any
+from uuid import uuid4
+
+from fastapi import APIRouter, Depends, File, Header, HTTPException, UploadFile, status
+from python_calamine import CalamineWorkbook
+from sqlalchemy.orm import Session
+
+from creatoros.application.services import (
+    PublicationService,
+    RiskService,
+    VerticalMVPService,
+)
+from creatoros.config import Settings, get_settings
+from creatoros.domain.models import DataSourceType, PublicationState
+from creatoros.infrastructure.database import get_session
+from creatoros.infrastructure.llm import FixtureLLMAdapter, OpenAICompatibleLLMAdapter
+from creatoros.infrastructure.repository import SQLAlchemyRepository
+from creatoros.infrastructure.wechat import WeChatOfficialConnector
+from creatoros.presentation.schemas import (
+    ApprovalInput,
+    CapabilityVerificationInput,
+    ContentEditInput,
+    EvidenceInput,
+    ManualPublicationResultInput,
+    MetricInput,
+    ProfileInput,
+    PublicationPlanInput,
+    ReviewInput,
+    StrategyMemoryDecision,
+    StrategyMemoryInput,
+)
+
+router = APIRouter(prefix="/api/v1")
+
+
+PLATFORM_CATALOG: dict[str, list[dict[str, Any]]] = {
+    "douyin": [
+        {"capability": "ACCOUNT_PROFILE_READ", "support": "conditional"},
+        {"capability": "MANUAL_EXPORT_IMPORT", "support": "manual"},
+    ],
+    "xiaohongshu": [
+        {"capability": "ACCOUNT_PROFILE_READ", "support": "conditional"},
+        {"capability": "MANUAL_EXPORT_IMPORT", "support": "manual"},
+    ],
+    "kuaishou": [
+        {"capability": "OWN_CONTENT_READ", "support": "conditional"},
+        {"capability": "IMMEDIATE_PUBLISH", "support": "conditional"},
+        {"capability": "MANUAL_EXPORT_IMPORT", "support": "manual"},
+    ],
+    "wechat_official": [
+        {"capability": "OWN_CONTENT_READ", "support": "conditional"},
+        {"capability": "CONTENT_METRICS_READ", "support": "conditional"},
+        {"capability": "DRAFT_CREATE", "support": "conditional"},
+        {"capability": "MANUAL_EXPORT_IMPORT", "support": "manual"},
+    ],
+}
+
+
+def require_admin(
+    authorization: Annotated[str | None, Header()] = None,
+    settings: Settings = Depends(get_settings),
+) -> str:
+    """在 Staging 强制演示管理员令牌，本地未配置时使用受限开发会话。"""
+
+    if settings.demo_admin_token:
+        expected = f"Bearer {settings.demo_admin_token}"
+        if authorization != expected:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="未授权")
+    return "demo-admin"
+
+
+def get_repository(
+    session: Session = Depends(get_session),
+    workspace_id: Annotated[str, Header(alias="X-Workspace-Id")] = "demo-workspace",
+) -> SQLAlchemyRepository:
+    """将服务端确定的租户上下文注入仓储。"""
+
+    repository = SQLAlchemyRepository(session, workspace_id)
+    repository.ensure_workspace()
+    return repository
+
+
+def get_llm(settings: Settings = Depends(get_settings)):
+    """按配置选择真实 OpenAI 兼容模型或确定性 Fixture。"""
+
+    if settings.llm_provider == "openai":
+        if not settings.openai_api_key:
+            raise HTTPException(status_code=503, detail="OpenAI 模型密钥未配置")
+        return OpenAICompatibleLLMAdapter(
+            api_key=settings.openai_api_key,
+            base_url=settings.openai_base_url,
+            model=settings.openai_model,
+        )
+    return FixtureLLMAdapter()
+
+
+def get_publication_service(
+    repository: SQLAlchemyRepository = Depends(get_repository),
+    settings: Settings = Depends(get_settings),
+) -> PublicationService:
+    """构建不向 AI 暴露平台凭证的发布应用服务。"""
+
+    return PublicationService(repository, WeChatOfficialConnector(settings))
+
+
+@router.get("/bootstrap", dependencies=[Depends(require_admin)])
+def bootstrap(repository: SQLAlchemyRepository = Depends(get_repository)) -> dict[str, Any]:
+    """返回 Web 首屏所需的能力状态和当前工作空间摘要。"""
+
+    profile = repository.get_profile()
+    return {
+        "workspace_id": repository.workspace_id,
+        "profile": _profile_response(profile) if profile else None,
+        "evidence_count": len(repository.list_evidence()),
+        "platforms": _platform_response(repository),
+    }
+
+
+@router.get("/platforms", dependencies=[Depends(require_admin)])
+def list_platforms(
+    repository: SQLAlchemyRepository = Depends(get_repository),
+) -> list[dict[str, Any]]:
+    """列出四个平台的设计基线与当前连接能力。"""
+
+    return _platform_response(repository)
+
+
+@router.post(
+    "/connections/wechat_official/verify",
+    dependencies=[Depends(require_admin)],
+)
+async def verify_wechat(
+    payload: CapabilityVerificationInput,
+    repository: SQLAlchemyRepository = Depends(get_repository),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    """执行公众号真实能力探测，并保存诚实的连接级快照。"""
+
+    connector = WeChatOfficialConnector(settings)
+    try:
+        snapshots = await connector.verify(create_draft_probe=payload.create_draft_probe)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    connection = repository.get_or_create_connection("wechat_official")
+    capabilities = repository.replace_capabilities(connection, snapshots)
+    return {
+        "connection_id": connection.id,
+        "status": connection.status,
+        "capabilities": [_capability_response(item) for item in capabilities],
+    }
+
+
+@router.post("/profiles", dependencies=[Depends(require_admin)])
+def save_profile(
+    payload: ProfileInput,
+    repository: SQLAlchemyRepository = Depends(get_repository),
+) -> dict[str, Any]:
+    """保存创作者画像并返回版本号。"""
+
+    return _profile_response(repository.save_profile(payload.model_dump()))
+
+
+@router.post("/imports/evidence", dependencies=[Depends(require_admin)])
+def import_evidence(
+    payload: EvidenceInput,
+    repository: SQLAlchemyRepository = Depends(get_repository),
+) -> dict[str, Any]:
+    """导入单条有来源、有时间的证据。"""
+
+    evidence = repository.add_evidence(payload.model_dump(mode="python"))
+    return _evidence_response(evidence)
+
+
+@router.post("/imports/evidence-file", dependencies=[Depends(require_admin)])
+async def import_evidence_file(
+    file: Annotated[UploadFile, File()],
+    repository: SQLAlchemyRepository = Depends(get_repository),
+) -> dict[str, Any]:
+    """从 CSV 或 Excel 批量导入证据，并为整批数据生成血缘 ID。"""
+
+    content = await file.read()
+    if len(content) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="导入文件不能超过 5MB")
+    try:
+        rows = _read_evidence_rows(file.filename or "", content)
+    except (ValueError, KeyError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    batch_id = str(uuid4())
+    imported = []
+    for row in rows:
+        payload = EvidenceInput(
+            title=str(row["title"]),
+            content=str(row["content"]),
+            source_type=row.get("source_type", DataSourceType.USER_IMPORT.value),
+            source_id=str(row["source_id"]),
+            observed_at=datetime.fromisoformat(str(row["observed_at"])),
+            confidence=str(row.get("confidence", "medium")),
+            raw_batch_id=batch_id,
+        )
+        imported.append(repository.add_evidence(payload.model_dump(mode="python")))
+    return {"batch_id": batch_id, "count": len(imported)}
+
+
+@router.get("/evidence", dependencies=[Depends(require_admin)])
+def list_evidence(
+    repository: SQLAlchemyRepository = Depends(get_repository),
+) -> list[dict[str, Any]]:
+    """返回全部可引用证据和数据血缘。"""
+
+    return [_evidence_response(item) for item in repository.list_evidence()]
+
+
+@router.post("/ai/workflows/vertical-mvp", dependencies=[Depends(require_admin)])
+async def run_vertical_mvp(
+    repository: SQLAlchemyRepository = Depends(get_repository),
+    llm=Depends(get_llm),
+) -> dict[str, Any]:
+    """运行从赛道评分到多平台内容与风险审核的工作流。"""
+
+    try:
+        return await VerticalMVPService(repository, llm).run()
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/ai/runs/{run_id}", dependencies=[Depends(require_admin)])
+def get_ai_run(
+    run_id: str,
+    repository: SQLAlchemyRepository = Depends(get_repository),
+) -> dict[str, Any]:
+    """读取可审计的 AI Run。"""
+
+    try:
+        run = repository.get_ai_run(run_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {
+        "id": run.id,
+        "status": run.status,
+        "provider": run.provider,
+        "workflow_version": run.workflow_version,
+        "evidence_ids": run.evidence_ids,
+        "output": run.output_json,
+        "cost_usd": run.cost_usd,
+        "error_message": run.error_message,
+    }
+
+
+@router.get("/content-items/{content_id}", dependencies=[Depends(require_admin)])
+def get_content_item(
+    content_id: str,
+    repository: SQLAlchemyRepository = Depends(get_repository),
+) -> dict[str, Any]:
+    """返回内容母版、当前版本、变体和审核状态。"""
+
+    try:
+        return _content_response(repository, content_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/content-items/{content_id}/versions", dependencies=[Depends(require_admin)])
+def edit_content_item(
+    content_id: str,
+    payload: ContentEditInput,
+    repository: SQLAlchemyRepository = Depends(get_repository),
+) -> dict[str, Any]:
+    """创建新母版版本，并重新执行风险检查和批准失效。"""
+
+    evidence = repository.list_evidence()
+    risk = RiskService().review(payload.canonical_text, [item.content for item in evidence])
+    try:
+        repository.edit_content(
+            content_id,
+            payload.canonical_text,
+            payload.locked_sections,
+            risk["status"],
+            risk["items"],
+        )
+        return _content_response(repository, content_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/publication-plans", dependencies=[Depends(require_admin)])
+def create_publication_plan(
+    payload: PublicationPlanInput,
+    service: PublicationService = Depends(get_publication_service),
+) -> dict[str, Any]:
+    """创建幂等发布计划，并诚实选择官方草稿或人工交接。"""
+
+    try:
+        plan, created = service.create_plan(
+            payload.content_item_id,
+            payload.platform,
+            payload.account_id,
+        )
+    except (LookupError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {**_publication_response(plan), "created": created}
+
+
+@router.post("/publication-plans/{plan_id}/approve", dependencies=[Depends(require_admin)])
+def approve_publication_plan(
+    plan_id: str,
+    payload: ApprovalInput,
+    service: PublicationService = Depends(get_publication_service),
+) -> dict[str, Any]:
+    """人工批准仍指向当前内容版本的发布计划。"""
+
+    try:
+        return _publication_response(service.approve(plan_id, payload.actor_id))
+    except (LookupError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post(
+    "/publication-plans/{plan_id}/execute",
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(require_admin)],
+)
+def execute_publication_plan(
+    plan_id: str,
+    repository: SQLAlchemyRepository = Depends(get_repository),
+) -> dict[str, Any]:
+    """把已批准计划写入 Outbox，外部调用由 Worker 执行。"""
+
+    try:
+        plan = repository.enqueue_publication(plan_id)
+    except (LookupError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return _publication_response(plan)
+
+
+@router.post("/publication-plans/{plan_id}/reconcile", dependencies=[Depends(require_admin)])
+async def reconcile_publication_plan(
+    plan_id: str,
+    service: PublicationService = Depends(get_publication_service),
+) -> dict[str, Any]:
+    """核对 Unknown 状态的远端结果，禁止盲目重试。"""
+
+    try:
+        return _publication_response(await service.reconcile(plan_id))
+    except (LookupError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/publication-plans/{plan_id}", dependencies=[Depends(require_admin)])
+def get_publication_plan(
+    plan_id: str,
+    repository: SQLAlchemyRepository = Depends(get_repository),
+) -> dict[str, Any]:
+    """查询发布或人工交接状态。"""
+
+    try:
+        return _publication_response(repository.get_publication_plan(plan_id))
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/publication-plans/{plan_id}/handoff-package", dependencies=[Depends(require_admin)])
+def get_handoff_package(
+    plan_id: str,
+    repository: SQLAlchemyRepository = Depends(get_repository),
+) -> dict[str, Any]:
+    """下载不支持自动能力时的完整人工发布包。"""
+
+    try:
+        plan = repository.get_publication_plan(plan_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return plan.handoff_package
+
+
+@router.post("/publication-plans/{plan_id}/manual-result", dependencies=[Depends(require_admin)])
+def confirm_manual_result(
+    plan_id: str,
+    payload: ManualPublicationResultInput,
+    repository: SQLAlchemyRepository = Depends(get_repository),
+) -> dict[str, Any]:
+    """由用户确认人工发布结果并保存公开链接。"""
+
+    plan = repository.get_publication_plan(plan_id)
+    if plan.state != PublicationState.MANUAL_HANDOFF.value:
+        raise HTTPException(status_code=422, detail="当前计划不是待人工回填状态")
+    plan.handoff_package = {**plan.handoff_package, "public_url": str(payload.public_url)}
+    repository.session.commit()
+    return _publication_response(repository.update_publication(plan.id, PublicationState.PUBLISHED))
+
+
+@router.post("/imports/metrics", dependencies=[Depends(require_admin)])
+def import_metric(
+    payload: MetricInput,
+    repository: SQLAlchemyRepository = Depends(get_repository),
+) -> dict[str, Any]:
+    """导入保留原始平台语义的指标观测。"""
+
+    metric = repository.add_metric(payload.model_dump(mode="python"))
+    return {
+        "id": metric.id,
+        "metric_name": metric.metric_name,
+        "metric_value": metric.metric_value,
+        "source_type": metric.source_type,
+        "source_id": metric.source_id,
+        "observed_at": metric.observed_at.isoformat(),
+    }
+
+
+@router.post("/analytics/content/{content_id}/review", dependencies=[Depends(require_admin)])
+def review_content(
+    content_id: str,
+    payload: ReviewInput,
+    repository: SQLAlchemyRepository = Depends(get_repository),
+) -> dict[str, Any]:
+    """生成观察、假设、局限和下一步实验。"""
+
+    try:
+        return repository.metric_review(content_id, payload.metric_name)
+    except LookupError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/strategy-memories", dependencies=[Depends(require_admin)])
+def create_strategy_memory(
+    payload: StrategyMemoryInput,
+    repository: SQLAlchemyRepository = Depends(get_repository),
+) -> dict[str, Any]:
+    """创建默认未生效的策略记忆候选。"""
+
+    memory = repository.create_strategy_memory(payload.content, payload.evidence_ids)
+    return _memory_response(memory)
+
+
+@router.post("/strategy-memories/{memory_id}/decision", dependencies=[Depends(require_admin)])
+def decide_strategy_memory(
+    memory_id: str,
+    payload: StrategyMemoryDecision,
+    repository: SQLAlchemyRepository = Depends(get_repository),
+) -> dict[str, Any]:
+    """由用户确认或撤销策略记忆。"""
+
+    try:
+        memory = repository.set_strategy_memory(memory_id, payload.confirmed)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return _memory_response(memory)
+
+
+def _read_evidence_rows(filename: str, content: bytes) -> list[dict[str, Any]]:
+    """读取 CSV/XLSX 的首个工作表并返回字段字典。"""
+
+    required = {"title", "content", "source_id", "observed_at"}
+    if filename.lower().endswith(".csv"):
+        rows = list(csv.DictReader(io.StringIO(content.decode("utf-8-sig"))))
+    elif filename.lower().endswith(".xlsx"):
+        workbook = CalamineWorkbook.from_filelike(io.BytesIO(content))
+        values = workbook.get_sheet_by_index(0).to_python()
+        if not values:
+            return []
+        headers = [str(item) for item in values[0]]
+        rows = [dict(zip(headers, row, strict=False)) for row in values[1:]]
+    else:
+        raise ValueError("仅支持 .csv 或 .xlsx 文件")
+    if not rows:
+        raise ValueError("导入文件没有数据")
+    missing = required - set(rows[0])
+    if missing:
+        raise ValueError(f"导入文件缺少字段：{', '.join(sorted(missing))}")
+    return rows
+
+
+def _profile_response(profile) -> dict[str, Any]:
+    """序列化不包含内部存储字段的画像响应。"""
+
+    return {
+        "id": profile.id,
+        "goals": profile.goals,
+        "skills": profile.skills,
+        "resources": profile.resources,
+        "audience": profile.audience,
+        "weekly_hours": profile.weekly_hours,
+        "version": profile.version,
+    }
+
+
+def _evidence_response(item) -> dict[str, Any]:
+    """序列化证据及其完整数据来源。"""
+
+    return {
+        "id": item.id,
+        "title": item.title,
+        "content": item.content,
+        "source_type": item.source_type,
+        "source_id": item.source_id,
+        "observed_at": item.observed_at.isoformat(),
+        "confidence": item.confidence,
+        "raw_batch_id": item.raw_batch_id,
+    }
+
+
+def _content_response(repository: SQLAlchemyRepository, content_id: str) -> dict[str, Any]:
+    """聚合内容母版、风险结果和当前平台变体。"""
+
+    content = repository.get_content(content_id)
+    version = repository.get_current_version(content_id)
+    variants = repository.list_variants(content_id)
+    return {
+        "id": content.id,
+        "topic": content.topic,
+        "current_version": content.current_version,
+        "canonical_text": version.canonical_text,
+        "fact_list": version.fact_list,
+        "locked_sections": version.locked_sections,
+        "risk_status": content.risk_status,
+        "risk_items": content.risk_items,
+        "approved_version": content.approved_version,
+        "variants": [
+            {
+                "platform": item.platform,
+                "title": item.title,
+                "body": item.body,
+                "tags": item.tags,
+            }
+            for item in variants
+        ],
+    }
+
+
+def _publication_response(plan) -> dict[str, Any]:
+    """序列化发布计划但不暴露凭证或内部请求。"""
+
+    return {
+        "id": plan.id,
+        "content_item_id": plan.content_item_id,
+        "content_version": plan.content_version,
+        "platform": plan.platform,
+        "mode": plan.mode,
+        "state": plan.state,
+        "approved_by": plan.approved_by,
+        "remote_id": plan.remote_id,
+        "error_message": plan.error_message,
+    }
+
+
+def _capability_response(item) -> dict[str, Any]:
+    """序列化连接级能力快照。"""
+
+    return {
+        "capability": item.capability,
+        "support": item.support,
+        "source": item.source,
+        "verified_at": item.verified_at.isoformat(),
+        "expires_at": item.expires_at.isoformat() if item.expires_at else None,
+        "required_scopes": item.required_scopes,
+        "constraints": item.constraints_json,
+        "reason_code": item.reason_code,
+    }
+
+
+def _platform_response(repository: SQLAlchemyRepository) -> list[dict[str, Any]]:
+    """合并平台设计基线和当前连接的动态快照。"""
+
+    response = []
+    for platform, baseline in PLATFORM_CATALOG.items():
+        current = repository.list_capabilities(platform)
+        response.append(
+            {
+                "platform": platform,
+                "capabilities": (
+                    [_capability_response(item) for item in current] if current else baseline
+                ),
+                "source": "connection_snapshot" if current else "design_baseline",
+            }
+        )
+    return response
+
+
+def _memory_response(memory) -> dict[str, Any]:
+    """序列化策略记忆的确认与撤销状态。"""
+
+    return {
+        "id": memory.id,
+        "content": memory.content,
+        "evidence_ids": memory.evidence_ids,
+        "confirmed": memory.confirmed,
+        "revoked": memory.revoked,
+    }

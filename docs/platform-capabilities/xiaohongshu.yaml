@@ -1,0 +1,27 @@
+platform: xiaohongshu
+verified_at: 2026-08-28T00:00:00+08:00
+next_review_at: 2026-09-28T00:00:00+08:00
+developer_entity: 待填写
+application_type: 开放账号或分享开放平台应用，待控制台确认
+account_type: 待填写
+official_sources:
+  - url: https://openaccount.xiaohongshu.com/docs/quick-start
+    note: 开放账号官方接入入口
+  - url: https://openaccount.xiaohongshu.com/docs/scope
+    note: 官方 Scope 状态
+  - url: https://agora.xiaohongshu.com/doc
+    note: 官方分享开放平台入口
+approved_scopes: []
+capabilities:
+  - name: ACCOUNT_PROFILE_READ
+    support: conditional
+    constraints:
+      reason: 仅文档基线，尚未完成真实账号联调
+  - name: MANUAL_EXPORT_IMPORT
+    support: manual
+    constraints: {}
+real_account_test:
+  status: not_started
+  evidence: reports/CreatorOS-平台能力与纵向MVP-测试报告.xlsx
+notes:
+  - 不使用 Cookie 托管、网页自动化或私有接口。

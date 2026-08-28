@@ -1,0 +1,292 @@
+"""SQLAlchemy 数据库模型与会话工厂。"""
+
+from collections.abc import Generator
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    create_engine,
+)
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
+
+from creatoros.config import get_settings
+from creatoros.domain.models import utc_now
+
+
+class Base(DeclarativeBase):
+    """所有 CreatorOS 持久化模型的声明式基类。"""
+
+
+class WorkspaceModel(Base):
+    """工作空间是所有业务数据的租户边界。"""
+
+    __tablename__ = "workspaces"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class CreatorProfileModel(Base):
+    """保存创作者目标、资源和产能约束。"""
+
+    __tablename__ = "creator_profiles"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), unique=True, index=True)
+    goals: Mapped[str] = mapped_column(Text)
+    skills: Mapped[list[str]] = mapped_column(JSON, default=list)
+    resources: Mapped[list[str]] = mapped_column(JSON, default=list)
+    audience: Mapped[str] = mapped_column(Text)
+    weekly_hours: Mapped[int] = mapped_column(Integer)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class PlatformConnectionModel(Base):
+    """保存平台连接状态和外部密钥引用，不保存明文凭证。"""
+
+    __tablename__ = "platform_connections"
+    __table_args__ = (UniqueConstraint("workspace_id", "platform", name="uq_workspace_platform"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    platform: Mapped[str] = mapped_column(String(64))
+    credential_ref: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), default="unverified")
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class ConnectionCapabilityModel(Base):
+    """持久化连接实例的动态能力快照。"""
+
+    __tablename__ = "connection_capabilities"
+    __table_args__ = (
+        UniqueConstraint("connection_id", "capability", name="uq_connection_capability"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    connection_id: Mapped[str] = mapped_column(ForeignKey("platform_connections.id"), index=True)
+    capability: Mapped[str] = mapped_column(String(64))
+    support: Mapped[str] = mapped_column(String(32))
+    source: Mapped[str] = mapped_column(String(32))
+    verified_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    required_scopes: Mapped[list[str]] = mapped_column(JSON, default=list)
+    constraints_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    reason_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
+class EvidenceModel(Base):
+    """保存可供 AI 引用的证据及其数据血缘。"""
+
+    __tablename__ = "evidence_records"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    title: Mapped[str] = mapped_column(String(300))
+    content: Mapped[str] = mapped_column(Text)
+    source_type: Mapped[str] = mapped_column(String(32))
+    source_id: Mapped[str] = mapped_column(String(500))
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    confidence: Mapped[str] = mapped_column(String(16), default="medium")
+    raw_batch_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class AIRunModel(Base):
+    """记录 AI 工作流的输入、证据、输出和成本。"""
+
+    __tablename__ = "ai_runs"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    status: Mapped[str] = mapped_column(String(32))
+    provider: Mapped[str] = mapped_column(String(64))
+    workflow_version: Mapped[str] = mapped_column(String(64))
+    input_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    output_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    evidence_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
+    cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ContentItemModel(Base):
+    """保存平台无关的内容意图及当前审核状态。"""
+
+    __tablename__ = "content_items"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    topic: Mapped[str] = mapped_column(String(300))
+    current_version: Mapped[int] = mapped_column(Integer, default=1)
+    risk_status: Mapped[str] = mapped_column(String(32), default="pending")
+    risk_items: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    approved_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class ContentVersionModel(Base):
+    """保存内容母版的不可变版本。"""
+
+    __tablename__ = "content_versions"
+    __table_args__ = (UniqueConstraint("content_item_id", "version", name="uq_content_version"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    content_item_id: Mapped[str] = mapped_column(ForeignKey("content_items.id"), index=True)
+    version: Mapped[int] = mapped_column(Integer)
+    canonical_text: Mapped[str] = mapped_column(Text)
+    fact_list: Mapped[list[str]] = mapped_column(JSON, default=list)
+    locked_sections: Mapped[list[str]] = mapped_column(JSON, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class ContentVariantModel(Base):
+    """保存某个内容版本针对单一平台的表达。"""
+
+    __tablename__ = "content_variants"
+    __table_args__ = (
+        UniqueConstraint("content_item_id", "version", "platform", name="uq_content_variant"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    content_item_id: Mapped[str] = mapped_column(ForeignKey("content_items.id"), index=True)
+    version: Mapped[int] = mapped_column(Integer)
+    platform: Mapped[str] = mapped_column(String(64))
+    title: Mapped[str] = mapped_column(String(300))
+    body: Mapped[str] = mapped_column(Text)
+    tags: Mapped[list[str]] = mapped_column(JSON, default=list)
+
+
+class PublicationPlanModel(Base):
+    """保存发布审批、外部执行和人工交接的状态。"""
+
+    __tablename__ = "publication_plans"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "idempotency_key", name="uq_publication_idempotency"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    content_item_id: Mapped[str] = mapped_column(ForeignKey("content_items.id"), index=True)
+    content_version: Mapped[int] = mapped_column(Integer)
+    platform: Mapped[str] = mapped_column(String(64))
+    account_id: Mapped[str] = mapped_column(String(128), default="demo-account")
+    mode: Mapped[str] = mapped_column(String(32))
+    state: Mapped[str] = mapped_column(String(32))
+    idempotency_key: Mapped[str] = mapped_column(String(128))
+    approved_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    remote_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    handoff_package: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class MetricObservationModel(Base):
+    """以长表保存平台原始指标及来源。"""
+
+    __tablename__ = "metric_observations"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    account_id: Mapped[str] = mapped_column(String(128), index=True)
+    content_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    platform: Mapped[str] = mapped_column(String(64))
+    metric_name: Mapped[str] = mapped_column(String(128))
+    metric_value: Mapped[float] = mapped_column(Float)
+    source_type: Mapped[str] = mapped_column(String(32))
+    source_id: Mapped[str] = mapped_column(String(500))
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    raw_batch_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
+class StrategyMemoryModel(Base):
+    """保存只有用户确认后才生效的策略记忆。"""
+
+    __tablename__ = "strategy_memories"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    content: Mapped[str] = mapped_column(Text)
+    evidence_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
+    confirmed: Mapped[bool] = mapped_column(Boolean, default=False)
+    revoked: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class OutboxEventModel(Base):
+    """在同一数据库事务中记录待处理的外部副作用。"""
+
+    __tablename__ = "outbox_events"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    event_type: Mapped[str] = mapped_column(String(128), index=True)
+    aggregate_id: Mapped[str] = mapped_column(String(64), index=True)
+    payload_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class AuditEventModel(Base):
+    """记录关键权限、AI、审批、发布和记忆操作。"""
+
+    __tablename__ = "audit_events"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    event_type: Mapped[str] = mapped_column(String(128), index=True)
+    actor_id: Mapped[str] = mapped_column(String(128))
+    aggregate_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    payload_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+def _build_engine():
+    """根据数据库 URL 创建同步引擎，并为 SQLite 启用测试线程兼容。"""
+
+    settings = get_settings()
+    if settings.database_url.startswith("sqlite"):
+        Path(".data").mkdir(parents=True, exist_ok=True)
+        return create_engine(settings.database_url, connect_args={"check_same_thread": False})
+    return create_engine(settings.database_url, pool_pre_ping=True)
+
+
+engine = _build_engine()
+SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+
+
+def init_database() -> None:
+    """为本地和演示环境创建表；正式环境由 Alembic 管理变更。"""
+
+    Base.metadata.create_all(bind=engine)
+
+
+def get_session() -> Generator[Session, None, None]:
+    """向请求作用域提供数据库会话并保证最终关闭。"""
+
+    session = SessionLocal()
+    try:
+        yield session
+    finally:
+        session.close()

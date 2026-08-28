@@ -1,0 +1,53 @@
+[project]
+name = "creatoros-backend"
+version = "0.1.0"
+description = "CreatorOS 模块化单体后端"
+requires-python = ">=3.12"
+dependencies = [
+  "alembic>=1.16.5",
+  "dramatiq[redis]>=1.18.0",
+  "fastapi>=0.116.1",
+  "httpx>=0.28.1",
+  "openai>=1.99.0",
+  "psycopg[binary]>=3.2.9",
+  "pydantic>=2.11.7",
+  "pydantic-settings>=2.10.1",
+  "python-calamine>=0.5.3",
+  "python-multipart>=0.0.20",
+  "sqlalchemy>=2.0.43",
+  "uvicorn[standard]>=0.35.0"
+]
+
+[dependency-groups]
+dev = [
+  "mypy>=1.17.1",
+  "pytest>=8.4.1",
+  "pytest-asyncio>=1.1.0",
+  "pytest-cov>=6.2.1",
+  "ruff>=0.12.8"
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/creatoros"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["B008"]
+
+[tool.mypy]
+python_version = "3.12"
+plugins = ["pydantic.mypy"]
+strict = true
+exclude = ["tests"]

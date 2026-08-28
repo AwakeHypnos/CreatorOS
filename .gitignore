@@ -1,0 +1,45 @@
+# macOS 与编辑器
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# 环境变量与本地密钥
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Node / Next.js
+node_modules/
+.next/
+out/
+coverage/
+.coverage
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Flutter / Dart
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+build/
+
+# 本地运行数据与测试证据
+tmp/
+reports/
+artifacts/
+outputs/
+*.log
+
+# 本地对象存储与容器数据
+.data/
