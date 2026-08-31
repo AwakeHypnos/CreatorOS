@@ -1,7 +1,7 @@
 """CreatorOS 应用端口的 SQLAlchemy 持久化实现。"""
 
 from statistics import median
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 
 from sqlalchemy import select, text
@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from creatoros.domain.models import CapabilitySnapshot, PublicationState, utc_now
 from creatoros.infrastructure.database import (
+    AccountIntelligenceSnapshotModel,
     AIRunModel,
     AuditEventModel,
     ConnectionCapabilityModel,
@@ -73,6 +74,40 @@ class SQLAlchemyRepository:
 
         return self.session.scalar(
             select(CreatorProfileModel).where(CreatorProfileModel.workspace_id == self.workspace_id)
+        )
+
+    def save_account_intelligence_snapshot(
+        self, payload: dict[str, Any]
+    ) -> AccountIntelligenceSnapshotModel:
+        """保存账号情报快照并审计实际使用的数据来源。"""
+
+        snapshot = AccountIntelligenceSnapshotModel(
+            id=str(uuid4()),
+            workspace_id=self.workspace_id,
+            **payload,
+        )
+        self.session.add(snapshot)
+        self._audit(
+            "account_intelligence.snapshot.created",
+            "demo-admin",
+            snapshot.id,
+            {
+                "platform": snapshot.platform,
+                "status": snapshot.status,
+                "source_count": len(snapshot.source_records_json),
+            },
+        )
+        self.session.commit()
+        return snapshot
+
+    def get_account_intelligence_snapshot(
+        self, snapshot_id: str
+    ) -> AccountIntelligenceSnapshotModel:
+        """读取属于当前工作空间的账号情报快照。"""
+
+        return cast(
+            AccountIntelligenceSnapshotModel,
+            self._owned(AccountIntelligenceSnapshotModel, snapshot_id),
         )
 
     def add_evidence(self, payload: dict[str, Any]) -> EvidenceModel:

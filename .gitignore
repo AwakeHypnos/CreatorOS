@@ -17,6 +17,8 @@ node_modules/
 out/
 coverage/
 .coverage
+test-results/
+playwright-report/
 
 # Python
 __pycache__/

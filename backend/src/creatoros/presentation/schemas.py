@@ -1,10 +1,38 @@
 """CreatorOS `/api/v1` 的稳定请求 Schema。"""
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field, HttpUrl, model_validator
 
-from creatoros.domain.models import DataSourceType
+from creatoros.domain.models import AccountLookupMethod, DataSourceType
+
+
+class AccountIntelligenceLookupInput(BaseModel):
+    """按平台和名称或主页链接查询账号情报。"""
+
+    platform: Literal["douyin", "xiaohongshu", "wechat_official"]
+    query: str = Field(min_length=2, max_length=1000)
+    methods: list[AccountLookupMethod] = Field(
+        default_factory=lambda: [
+            AccountLookupMethod.OFFICIAL_API,
+            AccountLookupMethod.LICENSED_API,
+            AccountLookupMethod.PUBLIC_WEB,
+            AccountLookupMethod.AUTHENTICATED_WEB,
+        ],
+        min_length=1,
+        max_length=4,
+    )
+
+    @model_validator(mode="after")
+    def normalize_lookup(self) -> "AccountIntelligenceLookupInput":
+        """清理查询文本并保持来源顺序唯一。"""
+
+        self.query = self.query.strip()
+        if len(self.query) < 2:
+            raise ValueError("账号名称或主页链接不能为空")
+        self.methods = list(dict.fromkeys(self.methods))
+        return self
 
 
 class ProfileInput(BaseModel):
@@ -32,8 +60,12 @@ class EvidenceInput(BaseModel):
     def validate_user_claim(self) -> "EvidenceInput":
         """禁止普通导入接口把用户文件伪装成官方 API 数据。"""
 
-        if self.source_type == DataSourceType.OFFICIAL_API:
-            raise ValueError("official_api 数据只能由真实连接器写入")
+        if self.source_type in {
+            DataSourceType.OFFICIAL_API,
+            DataSourceType.PUBLIC_WEB,
+            DataSourceType.AUTHENTICATED_WEB,
+        }:
+            raise ValueError("自动采集来源只能由真实连接器写入")
         return self
 
 
@@ -90,8 +122,12 @@ class MetricInput(BaseModel):
     def validate_metric_claim(self) -> "MetricInput":
         """禁止人工指标导入伪装成连接器写入。"""
 
-        if self.source_type == DataSourceType.OFFICIAL_API:
-            raise ValueError("official_api 指标只能由真实连接器写入")
+        if self.source_type in {
+            DataSourceType.OFFICIAL_API,
+            DataSourceType.PUBLIC_WEB,
+            DataSourceType.AUTHENTICATED_WEB,
+        }:
+            raise ValueError("自动采集指标只能由真实连接器写入")
         return self
 
 

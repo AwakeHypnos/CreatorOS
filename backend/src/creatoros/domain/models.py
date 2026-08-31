@@ -50,7 +50,68 @@ class DataSourceType(StrEnum):
     OFFICIAL_API = "official_api"
     USER_IMPORT = "user_import"
     LICENSED = "licensed"
+    PUBLIC_WEB = "public_web"
+    AUTHENTICATED_WEB = "authenticated_web"
     FIXTURE = "fixture"
+
+
+class AccountLookupMethod(StrEnum):
+    """账号情报查询允许使用的外部取数方式。"""
+
+    OFFICIAL_API = "official_api"
+    LICENSED_API = "licensed_api"
+    PUBLIC_WEB = "public_web"
+    AUTHENTICATED_WEB = "authenticated_web"
+
+
+class AccountLookupStatus(StrEnum):
+    """账号情报快照的字段完备状态。"""
+
+    COMPLETE = "complete"
+    PARTIAL = "partial"
+    ACTION_REQUIRED = "action_required"
+    FAILED = "failed"
+
+
+@dataclass(frozen=True, slots=True)
+class AccountContent:
+    """统一表示平台作品及用于排序的公开指标。"""
+
+    title: str
+    url: str
+    like_count: int | None = None
+    is_pinned: bool = False
+    published_at: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AccountProduct:
+    """统一表示店铺中的公开商品摘要。"""
+
+    name: str
+    url: str | None = None
+    price: str | None = None
+    image_url: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AccountSourceResult:
+    """单一外部来源返回的标准化账号情报。"""
+
+    source_type: DataSourceType
+    source_id: str
+    observed_at: datetime
+    account_id: str | None = None
+    account_name: str | None = None
+    profile_url: str | None = None
+    avatar_url: str | None = None
+    description: str | None = None
+    follower_count: int | None = None
+    work_count: int | None = None
+    contents: tuple[AccountContent, ...] = ()
+    shop: dict[str, Any] | None = None
+    products: tuple[AccountProduct, ...] = ()
+    warnings: tuple[str, ...] = ()
 
 
 class AIRunStatus(StrEnum):

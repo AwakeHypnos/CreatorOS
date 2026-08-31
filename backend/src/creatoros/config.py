@@ -37,12 +37,43 @@ class Settings(BaseSettings):
     wechat_default_thumb_media_id: str = Field(
         default="", validation_alias="WECHAT_DEFAULT_THUMB_MEDIA_ID"
     )
+    account_data_api_base_url: str = Field(default="", validation_alias="ACCOUNT_DATA_API_BASE_URL")
+    account_data_api_token: str = Field(default="", validation_alias="ACCOUNT_DATA_API_TOKEN")
+    account_data_api_source_type: str = Field(
+        default="licensed", validation_alias="ACCOUNT_DATA_API_SOURCE_TYPE"
+    )
+    brave_search_api_key: str = Field(default="", validation_alias="BRAVE_SEARCH_API_KEY")
+    douyin_research_cookie_ref: str = Field(
+        default="", validation_alias="DOUYIN_RESEARCH_COOKIE_REF"
+    )
+    xiaohongshu_research_cookie_ref: str = Field(
+        default="", validation_alias="XIAOHONGSHU_RESEARCH_COOKIE_REF"
+    )
+    wechat_official_research_cookie_ref: str = Field(
+        default="", validation_alias="WECHAT_OFFICIAL_RESEARCH_COOKIE_REF"
+    )
+    account_intelligence_timeout_seconds: float = Field(
+        default=12.0,
+        ge=1.0,
+        le=30.0,
+        validation_alias="ACCOUNT_INTELLIGENCE_TIMEOUT_SECONDS",
+    )
 
     @property
     def cors_origin_list(self) -> list[str]:
         """把逗号分隔的来源配置转换为可直接交给 CORS 的列表。"""
 
         return [item.strip() for item in self.cors_origins.split(",") if item.strip()]
+
+    @property
+    def account_research_cookie_refs(self) -> dict[str, str]:
+        """按平台返回独立 Cookie 密钥引用，阻止凭证跨域误发。"""
+
+        return {
+            "douyin": self.douyin_research_cookie_ref,
+            "xiaohongshu": self.xiaohongshu_research_cookie_ref,
+            "wechat_official": self.wechat_official_research_cookie_ref,
+        }
 
 
 @lru_cache

@@ -20,8 +20,21 @@ capabilities:
   - name: MANUAL_EXPORT_IMPORT
     support: manual
     constraints: {}
+  - name: BENCHMARK_DISCOVERY
+    support: conditional
+    constraints:
+      methods:
+        - licensed_api
+        - public_web
+        - authenticated_web
+      name_lookup_requires_any:
+        - ACCOUNT_DATA_API_BASE_URL
+        - BRAVE_SEARCH_API_KEY
+      official_capability: false
 real_account_test:
   status: not_started
   evidence: reports/CreatorOS-平台能力与纵向MVP-测试报告.xlsx
 notes:
-  - 不使用 Cookie 托管、网页自动化或私有接口。
+  - 正式平台连接器不使用 Cookie、网页自动化或私有接口。
+  - 研究模式仅使用服务端 Cookie 密钥引用；结果明确标记为非官方网页来源。
+  - Brave Search API 只负责名称到候选页面的严格解析，不提供平台官方账号数据。

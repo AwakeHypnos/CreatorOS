@@ -2,7 +2,7 @@
 
 from typing import Any, Protocol
 
-from creatoros.domain.models import CapabilitySnapshot
+from creatoros.domain.models import AccountLookupMethod, AccountSourceResult, CapabilitySnapshot
 
 
 class LLMPort(Protocol):
@@ -33,5 +33,21 @@ class PlatformConnector(Protocol):
 
     async def draft_exists(self, remote_id: str) -> bool:
         """核对不确定请求是否已在远端创建。"""
+
+        ...
+
+
+class AccountIntelligenceSource(Protocol):
+    """隔离许可 API、公开网页和受控登录态采集的来源端口。"""
+
+    method: AccountLookupMethod
+
+    def supports(self, platform: str, query: str) -> bool:
+        """判断当前来源是否能够处理目标平台与查询值。"""
+
+        ...
+
+    async def fetch(self, platform: str, query: str) -> AccountSourceResult:
+        """读取单一来源并返回不含明文凭证的标准化结果。"""
 
         ...

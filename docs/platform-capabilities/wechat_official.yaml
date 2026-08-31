@@ -29,9 +29,21 @@ capabilities:
   - name: MANUAL_EXPORT_IMPORT
     support: manual
     constraints: {}
+  - name: BENCHMARK_DISCOVERY
+    support: conditional
+    constraints:
+      methods:
+        - licensed_api
+        - public_web
+        - authenticated_web
+      name_lookup_requires_any:
+        - ACCOUNT_DATA_API_BASE_URL
+        - BRAVE_SEARCH_API_KEY
+      official_capability: false
 real_account_test:
   status: blocked
   evidence: reports/CreatorOS-平台能力与纵向MVP-测试报告.xlsx
 notes:
   - 当前环境缺少 WECHAT_OFFICIAL_APP_ID、WECHAT_OFFICIAL_APP_SECRET 与 WECHAT_DEFAULT_THUMB_MEDIA_ID。
   - 只有真实读取及真实测试草稿成功后，才能将对应能力更新为 verified。
+  - 公众号名称查询依赖外部数据 API 或 Brave Search 页面解析；文章链接网页采集不等于公众号后台统计。

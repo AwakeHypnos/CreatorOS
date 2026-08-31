@@ -220,6 +220,35 @@ class MetricObservationModel(Base):
     raw_batch_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
+class AccountIntelligenceSnapshotModel(Base):
+    """保存一次账号情报查询的标准化结果与逐字段来源。"""
+
+    __tablename__ = "account_intelligence_snapshots"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    platform: Mapped[str] = mapped_column(String(64), index=True)
+    query: Mapped[str] = mapped_column(String(500))
+    status: Mapped[str] = mapped_column(String(32))
+    account_id: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
+    account_name: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    profile_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    avatar_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    follower_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    work_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    pinned_content_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    top_liked_content_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    shop_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    products_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    field_sources_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    source_records_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    missing_fields: Mapped[list[str]] = mapped_column(JSON, default=list)
+    warnings: Mapped[list[str]] = mapped_column(JSON, default=list)
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
 class StrategyMemoryModel(Base):
     """保存只有用户确认后才生效的策略记忆。"""
 
