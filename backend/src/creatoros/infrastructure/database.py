@@ -241,6 +241,47 @@ class AgentEventRecordModel(Base):
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
+class AgentDelegationTaskModel(Base):
+    """保存子 Agent 独立任务信封和确定性状态。"""
+
+    __tablename__ = "agent_delegation_tasks"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    parent_run_id: Mapped[str] = mapped_column(String(64), index=True)
+    parent_step_id: Mapped[str] = mapped_column(String(128))
+    role: Mapped[str] = mapped_column(String(32), index=True)
+    objective: Mapped[str] = mapped_column(Text)
+    input_refs_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    output_schema: Mapped[str] = mapped_column(String(128))
+    allowed_tools_json: Mapped[list[str]] = mapped_column(JSON, default=list)
+    budget_json: Mapped[dict[str, Any]] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(32), index=True)
+    attempt: Mapped[int] = mapped_column(Integer)
+    deadline_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class AgentDelegationResultModel(Base):
+    """保存子 Agent 返回父 Agent 的结构化结果引用。"""
+
+    __tablename__ = "agent_delegation_results"
+
+    task_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_delegation_tasks.id"),
+        primary_key=True,
+    )
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    output_schema: Mapped[str] = mapped_column(String(128))
+    artifact_ids_json: Mapped[list[str]] = mapped_column(JSON, default=list)
+    evidence_ids_json: Mapped[list[str]] = mapped_column(JSON, default=list)
+    summary: Mapped[str] = mapped_column(Text)
+    usage_json: Mapped[dict[str, Any]] = mapped_column(JSON)
+    completed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class ContentItemModel(Base):
     """保存平台无关的内容意图及当前审核状态。"""
 
