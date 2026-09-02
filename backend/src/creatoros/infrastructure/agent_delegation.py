@@ -122,6 +122,7 @@ class SQLAlchemyDelegationStore:
                 summary=result.summary,
                 usage_json=asdict(result.usage),
                 completed_at=result.completed_at,
+                output_json=result.output_data,
             )
         )
         self._audit(
@@ -180,6 +181,7 @@ class SQLAlchemyDelegationStore:
             summary=row.summary,
             usage=AgentUsage(**row.usage_json),
             completed_at=_aware(row.completed_at),
+            output_data=cast(dict[str, JsonValue], row.output_json),
         )
 
     def _require_workspace(self, workspace_id: str) -> None:
@@ -285,6 +287,18 @@ class SQLAlchemyDelegationContextResolver:
             if not isinstance(profile, dict):
                 raise ValueError("父 Run 未保存可委托的用户 Brief")
             return {"profile": cast(JsonValue, profile)}
+        if context_ref.kind is DelegationInputKind.DELEGATION_RESULT:
+            row = self.session.get(AgentDelegationResultModel, context_ref.source_id)
+            if row is None or row.workspace_id != self.workspace_id:
+                raise LookupError("委托结果引用不存在")
+            return {
+                "task_id": row.task_id,
+                "output_schema": row.output_schema,
+                "summary": row.summary,
+                "artifact_ids": cast(JsonValue, row.artifact_ids_json),
+                "evidence_ids": cast(JsonValue, row.evidence_ids_json),
+                "output_data": cast(JsonValue, row.output_json),
+            }
         if context_ref.kind is DelegationInputKind.CONTEXT_ITEM:
             row = (
                 self.session.execute(

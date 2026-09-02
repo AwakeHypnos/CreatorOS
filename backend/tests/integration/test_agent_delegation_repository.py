@@ -86,6 +86,10 @@ def test_delegation_store_persists_state_and_result_atomically(session_factory) 
             summary="证据已核验",
             usage=AgentUsage(steps=1, tool_calls=1, input_tokens=40, output_tokens=20),
             completed_at=NOW + timedelta(seconds=2),
+            output_data={
+                "findings": ["证据支持显式引用边界"],
+                "evidence_ids": ["evidence-1"],
+            },
         )
         succeeded = running.transition(
             DelegationStatus.SUCCEEDED,
@@ -98,6 +102,17 @@ def test_delegation_store_persists_state_and_result_atomically(session_factory) 
         assert store.load_result(task.id) == result
         assert session.scalar(select(func.count()).select_from(AgentDelegationTaskModel)) == 1
         assert session.scalar(select(func.count()).select_from(AgentDelegationResultModel)) == 1
+        resolved = SQLAlchemyDelegationContextResolver(session, "workspace-a").resolve(
+            "workspace-a",
+            DelegationContextRef(
+                id="ref-research-result",
+                kind=DelegationInputKind.DELEGATION_RESULT,
+                source_id=task.id,
+                token_count=30,
+                injection_reason="创作任务消费研究结果",
+            ),
+        )
+        assert resolved.payload["output_data"] == result.output_data
 
 
 def test_delegation_store_rejects_envelope_drift_and_cross_tenant(session_factory) -> None:

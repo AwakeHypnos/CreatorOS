@@ -4,7 +4,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import StrEnum
 
-from creatoros.domain.agent_runtime import AgentBudget, AgentUsage
+from creatoros.domain.agent_runtime import AgentBudget, AgentUsage, JsonValue
 from creatoros.domain.models import utc_now
 
 
@@ -36,6 +36,7 @@ class DelegationInputKind(StrEnum):
     EVIDENCE = "evidence"
     ARTIFACT = "artifact"
     STRATEGY_MEMORY = "strategy_memory"
+    DELEGATION_RESULT = "delegation_result"
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,6 +211,7 @@ class DelegationResult:
     summary: str
     usage: AgentUsage
     completed_at: datetime
+    output_data: dict[str, JsonValue] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         """要求结果可关联、可追溯且至少包含一个输出引用。"""

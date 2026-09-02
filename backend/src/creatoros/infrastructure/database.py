@@ -280,6 +280,7 @@ class AgentDelegationResultModel(Base):
     summary: Mapped[str] = mapped_column(Text)
     usage_json: Mapped[dict[str, Any]] = mapped_column(JSON)
     completed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    output_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
 
 
 class ContentItemModel(Base):
