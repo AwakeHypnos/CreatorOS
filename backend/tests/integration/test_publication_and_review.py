@@ -79,6 +79,35 @@ def test_repository_rejects_cross_workspace_object(session_factory) -> None:
             second.get_content(content.id)
 
 
+def test_content_bundle_replay_is_idempotent_and_rejects_drift(session_factory) -> None:
+    """持久化步骤重放应复用同一内容，并拒绝相同 ID 的不同载荷。"""
+
+    payload = {
+        "topic": "可恢复持久化",
+        "canonical_text": "内容副作用必须按 Run 幂等。",
+        "fact_list": ["Worker 可能在提交后中断。"],
+        "variants": {
+            "douyin": {"title": "可恢复", "body": "正文", "tags": ["Runtime"]}
+        },
+        "risk_status": "passed",
+        "risk_items": [],
+    }
+    with session_factory() as session:
+        repository = SQLAlchemyRepository(session, "workspace-a")
+        repository.ensure_workspace()
+
+        first = repository.create_content_bundle(**payload, content_id="content-run-1")
+        replayed = repository.create_content_bundle(**payload, content_id="content-run-1")
+
+        assert replayed.id == first.id
+        assert len(repository.list_variants(first.id)) == 1
+        with pytest.raises(ValueError, match="不同内容"):
+            repository.create_content_bundle(
+                **{**payload, "canonical_text": "漂移后的不同正文"},
+                content_id="content-run-1",
+            )
+
+
 def test_metric_review_and_memory_confirmation(client) -> None:
     """复盘先表达样本局限，策略记忆只有用户确认后生效。"""
 

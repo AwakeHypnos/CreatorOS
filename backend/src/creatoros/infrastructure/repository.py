@@ -163,11 +163,32 @@ class SQLAlchemyRepository:
         variants: dict[str, dict[str, Any]],
         risk_status: str,
         risk_items: list[dict[str, Any]],
+        *,
+        content_id: str | None = None,
     ) -> ContentItemModel:
-        """在一个事务中保存内容母版、平台变体和风险结果。"""
+        """在一个事务中保存内容包，并按显式 ID 保证重放幂等。"""
+
+        if content_id is not None and not content_id.strip():
+            raise ValueError("content_id 不能为空")
+        target_id = content_id or str(uuid4())
+        existing = self.session.get(ContentItemModel, target_id)
+        if existing is not None:
+            if existing.workspace_id != self.workspace_id:
+                raise LookupError("对象不存在")
+            if not self._content_bundle_matches(
+                existing,
+                topic=topic,
+                canonical_text=canonical_text,
+                fact_list=fact_list,
+                variants=variants,
+                risk_status=risk_status,
+                risk_items=risk_items,
+            ):
+                raise ValueError("相同 content_id 已关联不同内容")
+            return existing
 
         content = ContentItemModel(
-            id=str(uuid4()),
+            id=target_id,
             workspace_id=self.workspace_id,
             topic=topic,
             risk_status=risk_status,
@@ -198,6 +219,47 @@ class SQLAlchemyRepository:
         self._audit("content.created", "system", content.id, {"risk_status": risk_status})
         self.session.commit()
         return content
+
+    def _content_bundle_matches(
+        self,
+        content: ContentItemModel,
+        *,
+        topic: str,
+        canonical_text: str,
+        fact_list: list[str],
+        variants: dict[str, dict[str, Any]],
+        risk_status: str,
+        risk_items: list[dict[str, Any]],
+    ) -> bool:
+        """校验幂等重放没有用同一 ID 覆盖不同业务内容。"""
+
+        if content.current_version != 1:
+            return False
+        version = self.get_current_version(content.id)
+        current_variants = {
+            item.platform: {
+                "title": item.title,
+                "body": item.body,
+                "tags": item.tags,
+            }
+            for item in self.list_variants(content.id, version=1)
+        }
+        expected_variants = {
+            platform: {
+                "title": item["title"],
+                "body": item["body"],
+                "tags": item.get("tags", []),
+            }
+            for platform, item in variants.items()
+        }
+        return (
+            content.topic == topic
+            and content.risk_status == risk_status
+            and content.risk_items == risk_items
+            and version.canonical_text == canonical_text
+            and version.fact_list == fact_list
+            and current_variants == expected_variants
+        )
 
     def get_content(self, content_id: str) -> ContentItemModel:
         """读取当前工作空间的内容聚合根。"""
