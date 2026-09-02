@@ -596,6 +596,32 @@ class SQLAlchemyRepository:
         self.session.commit()
         return memory
 
+    def enqueue_memory_extraction(self, run_id: str, thread_id: str) -> None:
+        """幂等写入后台记忆提取 Outbox，不在 API 请求内执行提取。"""
+
+        if not run_id.strip() or not thread_id.strip():
+            raise ValueError("run_id 和 thread_id 不能为空")
+        existing = self.session.scalar(
+            select(OutboxEventModel).where(
+                OutboxEventModel.workspace_id == self.workspace_id,
+                OutboxEventModel.event_type == "memory.extract",
+                OutboxEventModel.aggregate_id == run_id,
+            )
+        )
+        if existing is not None:
+            return
+        self.session.add(
+            OutboxEventModel(
+                id=str(uuid4()),
+                workspace_id=self.workspace_id,
+                event_type="memory.extract",
+                aggregate_id=run_id,
+                payload_json={"run_id": run_id, "thread_id": thread_id},
+            )
+        )
+        self._audit("strategy_memory.extraction_queued", "system", run_id, {})
+        self.session.commit()
+
     def get_or_create_connection(self, platform: str) -> PlatformConnectionModel:
         """获取平台连接；新连接只保存密钥槽位引用。"""
 

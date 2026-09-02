@@ -57,6 +57,11 @@ class VerticalMVPRepository(Protocol):
 
         ...
 
+    def enqueue_memory_extraction(self, run_id: str, thread_id: str) -> None:
+        """幂等登记完成线程的后台记忆候选提取任务。"""
+
+        ...
+
 
 class PlatformConnector(Protocol):
     """隔离第三方平台差异和明文凭证的连接器端口。"""

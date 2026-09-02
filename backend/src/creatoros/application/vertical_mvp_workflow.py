@@ -427,6 +427,7 @@ class VerticalMVPAgentService:
         state = await self.runtime.run(run_id)
         if state.status is not AgentRunStatus.SUCCEEDED:
             raise ValueError(f"工作流执行失败：{state.last_error or state.status.value}")
+        self.repository.enqueue_memory_extraction(state.run_id, state.thread_id)
         return {"run_id": state.run_id, **cast(dict[str, Any], state.output_data)}
 
     def _load_input(self) -> dict[str, JsonValue]:
