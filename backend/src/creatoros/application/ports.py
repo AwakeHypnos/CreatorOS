@@ -1,8 +1,18 @@
 """领域与外部依赖之间的应用端口。"""
 
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from creatoros.domain.agent_runtime import AgentUsage
 from creatoros.domain.models import CapabilitySnapshot
+
+
+@dataclass(frozen=True, slots=True)
+class LLMGeneration:
+    """封装结构化模型输出及供应商返回的实际用量。"""
+
+    content: dict[str, Any]
+    usage: AgentUsage = field(default_factory=AgentUsage)
 
 
 class LLMPort(Protocol):
@@ -10,7 +20,7 @@ class LLMPort(Protocol):
 
     name: str
 
-    async def generate_content(self, context: dict[str, Any]) -> dict[str, Any]:
+    async def generate_content(self, context: dict[str, Any]) -> LLMGeneration:
         """根据已经过权限和证据校验的上下文生成内容结构。"""
 
         ...

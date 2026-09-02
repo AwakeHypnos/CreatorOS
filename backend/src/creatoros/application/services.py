@@ -99,7 +99,8 @@ class VerticalMVPService:
             evidence_ids=[item.id for item in evidence],
         )
         try:
-            generated = GeneratedContent.model_validate(await self.llm.generate_content(context))
+            generation = await self.llm.generate_content(context)
+            generated = GeneratedContent.model_validate(generation.content)
             missing_platforms = sorted(set(PLATFORMS) - set(generated.variants))
             if missing_platforms:
                 raise ValueError(f"模型缺少平台变体：{', '.join(missing_platforms)}")
@@ -129,7 +130,7 @@ class VerticalMVPService:
                 "risk_review": risk,
                 "evidence_contract": contract,
             }
-            self.repository.complete_ai_run(run.id, output)
+            self.repository.complete_ai_run(run.id, output, generation.usage.cost_usd)
             return {"run_id": run.id, **output}
         except (ValidationError, ValueError, KeyError) as exc:
             self.repository.fail_ai_run(run.id, str(exc))
