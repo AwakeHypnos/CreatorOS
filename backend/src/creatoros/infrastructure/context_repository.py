@@ -286,7 +286,7 @@ class PostgreSQLContextSearchRepository:
 
         if self.session.bind is None:
             raise RuntimeError("数据库会话尚未绑定 Engine")
-        return self.session.bind.dialect.name
+        return str(self.session.bind.dialect.name)
 
 
 def _build_search_document(value: str) -> str:
