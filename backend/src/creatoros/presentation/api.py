@@ -11,11 +11,12 @@ from fastapi import APIRouter, Depends, File, Header, HTTPException, UploadFile,
 from python_calamine import CalamineWorkbook
 from sqlalchemy.orm import Session
 
+from creatoros.application.ports import LLMPort
 from creatoros.application.services import (
     PublicationService,
     RiskService,
-    VerticalMVPService,
 )
+from creatoros.application.vertical_mvp_workflow import VerticalMVPAgentService
 from creatoros.config import Settings, get_settings
 from creatoros.domain.agent_runtime import AgentEvent, AgentState, Artifact, ToolCall
 from creatoros.domain.models import DataSourceType, PublicationState, utc_now
@@ -96,7 +97,7 @@ def get_agent_runtime_store(
     return SQLAlchemyAgentRuntimeStore(repository.session, repository.workspace_id)
 
 
-def get_llm(settings: Settings = Depends(get_settings)):
+def get_llm(settings: Settings = Depends(get_settings)) -> LLMPort:
     """按配置选择真实 OpenAI 兼容模型或确定性 Fixture。"""
 
     if settings.llm_provider == "openai":
@@ -228,13 +229,17 @@ def list_evidence(
 
 @router.post("/ai/workflows/vertical-mvp", dependencies=[Depends(require_admin)])
 async def run_vertical_mvp(
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
     repository: SQLAlchemyRepository = Depends(get_repository),
-    llm=Depends(get_llm),
+    store: SQLAlchemyAgentRuntimeStore = Depends(get_agent_runtime_store),
+    llm: LLMPort = Depends(get_llm),
 ) -> dict[str, Any]:
-    """运行从赛道评分到多平台内容与风险审核的工作流。"""
+    """在可恢复 Runtime 上运行或幂等恢复纵向工作流。"""
 
     try:
-        return await VerticalMVPService(repository, llm).run()
+        return await VerticalMVPAgentService(repository, llm, store).run(
+            idempotency_key=idempotency_key
+        )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -243,23 +248,44 @@ async def run_vertical_mvp(
 def get_ai_run(
     run_id: str,
     repository: SQLAlchemyRepository = Depends(get_repository),
+    store: SQLAlchemyAgentRuntimeStore = Depends(get_agent_runtime_store),
 ) -> dict[str, Any]:
-    """读取可审计的 AI Run。"""
+    """兼容读取旧 AI Run 或已迁移的 Agent Run。"""
 
     try:
         run = repository.get_ai_run(run_id)
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return {
-        "id": run.id,
-        "status": run.status,
-        "provider": run.provider,
-        "workflow_version": run.workflow_version,
-        "evidence_ids": run.evidence_ids,
-        "output": run.output_json,
-        "cost_usd": run.cost_usd,
-        "error_message": run.error_message,
-    }
+    except LookupError:
+        try:
+            state = store.load_state(run_id)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        evidence = state.input_data.get("evidence", [])
+        evidence_ids = (
+            [item.get("id") for item in evidence if isinstance(item, dict)]
+            if isinstance(evidence, list)
+            else []
+        )
+        return {
+            "id": state.run_id,
+            "status": state.status.value,
+            "provider": state.input_data.get("provider", "unknown"),
+            "workflow_version": state.workflow_version,
+            "evidence_ids": evidence_ids,
+            "output": state.output_data,
+            "cost_usd": state.usage.cost_usd,
+            "error_message": state.last_error,
+        }
+    else:
+        return {
+            "id": run.id,
+            "status": run.status,
+            "provider": run.provider,
+            "workflow_version": run.workflow_version,
+            "evidence_ids": run.evidence_ids,
+            "output": run.output_json,
+            "cost_usd": run.cost_usd,
+            "error_message": run.error_message,
+        }
 
 
 @router.get("/agent-runs", dependencies=[Depends(require_admin)])

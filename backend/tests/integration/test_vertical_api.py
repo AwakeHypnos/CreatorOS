@@ -33,9 +33,24 @@ def test_fixture_vertical_flow_to_manual_handoff(client) -> None:
 
     run = client.post("/api/v1/ai/workflows/vertical-mvp")
     assert run.status_code == 200, run.text
-    assert run.json()["risk_review"]["status"] == "passed"
+    run_payload = run.json()
+    assert run_payload["risk_review"]["status"] == "passed"
 
-    content_id = run.json()["content_item_id"]
+    trace = client.get(f"/api/v1/agent-runs/{run_payload['run_id']}/trace")
+    assert trace.status_code == 200
+    trace_payload = trace.json()
+    assert trace_payload["run"]["checkpoint_version"] == 3
+    assert trace_payload["run"]["usage"]["steps"] == 3
+    assert [item["tool_name"] for item in trace_payload["tool_calls"]] == [
+        "llm.generate_content"
+    ]
+    assert trace_payload["artifacts"][0]["name"] == "vertical-mvp-content"
+
+    legacy_run = client.get(f"/api/v1/ai/runs/{run_payload['run_id']}")
+    assert legacy_run.status_code == 200
+    assert legacy_run.json()["status"] == "succeeded"
+
+    content_id = run_payload["content_item_id"]
     content = client.get(f"/api/v1/content-items/{content_id}")
     assert content.status_code == 200
     assert {item["platform"] for item in content.json()["variants"]} == {
@@ -127,3 +142,50 @@ def test_user_import_cannot_claim_official_api(client) -> None:
     )
 
     assert response.status_code == 422
+
+
+def test_vertical_workflow_idempotency_key_reuses_agent_run(client) -> None:
+    """重复提交同一幂等键应返回同一 Run 和内容，不追加 Trace。"""
+
+    client.post(
+        "/api/v1/profiles",
+        json={
+            "goals": "验证 Runtime 幂等恢复",
+            "skills": ["Python"],
+            "resources": ["测试记录"],
+            "audience": "工程师",
+            "weekly_hours": 6,
+        },
+    )
+    client.post(
+        "/api/v1/imports/evidence",
+        json={
+            "title": "幂等执行",
+            "content": "相同请求不能重复创建内容。",
+            "source_type": "fixture",
+            "source_id": "fixture://idempotency",
+            "observed_at": datetime.now(UTC).isoformat(),
+        },
+    )
+    headers = {"Idempotency-Key": "vertical-workflow-1"}
+
+    first = client.post("/api/v1/ai/workflows/vertical-mvp", headers=headers)
+    first_trace = client.get(f"/api/v1/agent-runs/{first.json()['run_id']}/trace").json()
+    replay = client.post("/api/v1/ai/workflows/vertical-mvp", headers=headers)
+    replay_trace = client.get(f"/api/v1/agent-runs/{replay.json()['run_id']}/trace").json()
+
+    assert first.status_code == 200
+    assert replay.status_code == 200
+    assert replay.json()["run_id"] == first.json()["run_id"]
+    assert replay.json()["content_item_id"] == first.json()["content_item_id"]
+    assert len(replay_trace["events"]) == len(first_trace["events"])
+    assert len(client.get("/api/v1/agent-runs").json()) == 1
+
+
+def test_vertical_workflow_rejects_missing_inputs_without_creating_run(client) -> None:
+    """缺少画像或证据时应保持原 422 契约，且不留下空 Run。"""
+
+    response = client.post("/api/v1/ai/workflows/vertical-mvp")
+
+    assert response.status_code == 422
+    assert client.get("/api/v1/agent-runs").json() == []

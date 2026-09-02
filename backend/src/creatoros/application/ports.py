@@ -1,5 +1,6 @@
 """领域与外部依赖之间的应用端口。"""
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -22,6 +23,37 @@ class LLMPort(Protocol):
 
     async def generate_content(self, context: dict[str, Any]) -> LLMGeneration:
         """根据已经过权限和证据校验的上下文生成内容结构。"""
+
+        ...
+
+
+class VerticalMVPRepository(Protocol):
+    """声明纵向工作流可使用的租户仓储能力。"""
+
+    workspace_id: str
+
+    def get_profile(self) -> Any:
+        """读取当前工作空间画像。"""
+
+        ...
+
+    def list_evidence(self) -> Sequence[Any]:
+        """读取当前工作空间的证据快照来源。"""
+
+        ...
+
+    def create_content_bundle(
+        self,
+        topic: str,
+        canonical_text: str,
+        fact_list: list[str],
+        variants: dict[str, dict[str, Any]],
+        risk_status: str,
+        risk_items: list[dict[str, Any]],
+        *,
+        content_id: str | None = None,
+    ) -> Any:
+        """幂等保存内容聚合并返回其标识。"""
 
         ...
 
