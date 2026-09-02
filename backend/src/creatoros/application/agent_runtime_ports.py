@@ -24,6 +24,11 @@ class AgentRuntimeStore(Protocol):
 
         ...
 
+    def list_states(self, limit: int = 20) -> list[AgentState]:
+        """按更新时间倒序返回当前租户的 Run 状态。"""
+
+        ...
+
     def save_checkpoint(
         self,
         state: AgentState,

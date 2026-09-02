@@ -83,6 +83,32 @@ class SQLAlchemyAgentRuntimeStore:
             updated_at=_aware(run.updated_at),
         )
 
+    def list_states(self, limit: int = 20) -> list[AgentState]:
+        """按更新时间倒序返回当前租户的最新 checkpoint 状态。"""
+
+        if not 1 <= limit <= 100:
+            raise ValueError("limit 必须在 1 到 100 之间")
+        runs = list(
+            self.session.scalars(
+                select(AgentRunModel)
+                .where(AgentRunModel.workspace_id == self.workspace_id)
+                .order_by(AgentRunModel.updated_at.desc())
+                .limit(limit)
+            )
+        )
+        states: list[AgentState] = []
+        for run in runs:
+            checkpoint = self._checkpoint(run.id, run.checkpoint_version)
+            state = _state_from_snapshot(checkpoint.snapshot_json)
+            states.append(
+                replace(
+                    state,
+                    cancel_requested_at=_aware_or_none(run.cancel_requested_at),
+                    updated_at=_aware(run.updated_at),
+                )
+            )
+        return states
+
     def save_checkpoint(
         self,
         state: AgentState,

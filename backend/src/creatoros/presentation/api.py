@@ -2,6 +2,7 @@
 
 import csv
 import io
+from dataclasses import asdict
 from datetime import datetime
 from typing import Annotated, Any
 from uuid import uuid4
@@ -16,7 +17,9 @@ from creatoros.application.services import (
     VerticalMVPService,
 )
 from creatoros.config import Settings, get_settings
-from creatoros.domain.models import DataSourceType, PublicationState
+from creatoros.domain.agent_runtime import AgentEvent, AgentState, Artifact, ToolCall
+from creatoros.domain.models import DataSourceType, PublicationState, utc_now
+from creatoros.infrastructure.agent_runtime_repository import SQLAlchemyAgentRuntimeStore
 from creatoros.infrastructure.database import get_session
 from creatoros.infrastructure.llm import FixtureLLMAdapter, OpenAICompatibleLLMAdapter
 from creatoros.infrastructure.repository import SQLAlchemyRepository
@@ -83,6 +86,14 @@ def get_repository(
     repository = SQLAlchemyRepository(session, workspace_id)
     repository.ensure_workspace()
     return repository
+
+
+def get_agent_runtime_store(
+    repository: SQLAlchemyRepository = Depends(get_repository),
+) -> SQLAlchemyAgentRuntimeStore:
+    """基于同一请求会话构建受租户约束的 Runtime 存储。"""
+
+    return SQLAlchemyAgentRuntimeStore(repository.session, repository.workspace_id)
 
 
 def get_llm(settings: Settings = Depends(get_settings)):
@@ -249,6 +260,69 @@ def get_ai_run(
         "cost_usd": run.cost_usd,
         "error_message": run.error_message,
     }
+
+
+@router.get("/agent-runs", dependencies=[Depends(require_admin)])
+def list_agent_runs(
+    limit: int = 20,
+    store: SQLAlchemyAgentRuntimeStore = Depends(get_agent_runtime_store),
+) -> list[dict[str, Any]]:
+    """返回当前工作空间最近更新的 Agent Run。"""
+
+    try:
+        states = store.list_states(limit)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return [_agent_state_response(state, include_data=False) for state in states]
+
+
+@router.get("/agent-runs/{run_id}", dependencies=[Depends(require_admin)])
+def get_agent_run(
+    run_id: str,
+    store: SQLAlchemyAgentRuntimeStore = Depends(get_agent_runtime_store),
+) -> dict[str, Any]:
+    """返回单个 Agent Run 的当前 checkpoint 状态。"""
+
+    try:
+        return _agent_state_response(store.load_state(run_id), include_data=True)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/agent-runs/{run_id}/trace", dependencies=[Depends(require_admin)])
+def get_agent_trace(
+    run_id: str,
+    store: SQLAlchemyAgentRuntimeStore = Depends(get_agent_runtime_store),
+) -> dict[str, Any]:
+    """返回脱敏后的 checkpoint、事件、Tool 和 Artifact Trace。"""
+
+    try:
+        state = store.load_state(run_id)
+        events = store.list_events(run_id)
+        tool_calls = store.list_tool_calls(run_id)
+        artifacts = store.list_artifacts(run_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {
+        "run": _agent_state_response(state, include_data=True),
+        "events": [_agent_event_response(event) for event in events],
+        "tool_calls": [_tool_call_response(item) for item in tool_calls],
+        "artifacts": [_artifact_response(item) for item in artifacts],
+    }
+
+
+@router.post("/agent-runs/{run_id}/cancel", dependencies=[Depends(require_admin)])
+def cancel_agent_run(
+    run_id: str,
+    store: SQLAlchemyAgentRuntimeStore = Depends(get_agent_runtime_store),
+) -> dict[str, Any]:
+    """记录取消请求；Runtime 在下一步骤边界确定性处理。"""
+
+    try:
+        store.request_cancel(run_id, utc_now())
+        return _agent_state_response(store.load_state(run_id), include_data=False)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.get("/content-items/{content_id}", dependencies=[Depends(require_admin)])
@@ -590,3 +664,112 @@ def _memory_response(memory) -> dict[str, Any]:
         "confirmed": memory.confirmed,
         "revoked": memory.revoked,
     }
+
+
+def _agent_state_response(state: AgentState, *, include_data: bool) -> dict[str, Any]:
+    """序列化 AgentState，并按用途选择是否返回脱敏状态数据。"""
+
+    response: dict[str, Any] = {
+        "run_id": state.run_id,
+        "thread_id": state.thread_id,
+        "workflow_name": state.workflow_name,
+        "workflow_version": state.workflow_version,
+        "status": state.status.value,
+        "next_step": state.next_step,
+        "step_index": state.step_index,
+        "checkpoint_version": state.checkpoint_version,
+        "budget": _redact_trace_value(asdict(state.budget)),
+        "usage": _redact_trace_value(asdict(state.usage)),
+        "cancel_requested_at": (
+            state.cancel_requested_at.isoformat() if state.cancel_requested_at else None
+        ),
+        "last_error": state.last_error,
+        "created_at": state.created_at.isoformat(),
+        "updated_at": state.updated_at.isoformat(),
+    }
+    if include_data:
+        response.update(
+            {
+                "input_data": _redact_trace_value(state.input_data),
+                "state_data": _redact_trace_value(state.state_data),
+                "output_data": _redact_trace_value(state.output_data),
+            }
+        )
+    return response
+
+
+def _agent_event_response(event: AgentEvent) -> dict[str, Any]:
+    """序列化单条脱敏 Agent 事件。"""
+
+    return {
+        "id": event.id,
+        "sequence": event.sequence,
+        "event_type": event.event_type.value,
+        "occurred_at": event.occurred_at.isoformat(),
+        "step_id": event.step_id,
+        "tool_call_id": event.tool_call_id,
+        "artifact_id": event.artifact_id,
+        "payload": _redact_trace_value(event.payload),
+    }
+
+
+def _tool_call_response(item: ToolCall) -> dict[str, Any]:
+    """序列化 Tool 调用但不暴露敏感参数。"""
+
+    return {
+        "id": item.id,
+        "step_id": item.step_id,
+        "tool_name": item.tool_name,
+        "status": item.status.value,
+        "attempt": item.attempt,
+        "timeout_seconds": item.timeout_seconds,
+        "arguments": _redact_trace_value(item.arguments),
+        "result": _redact_trace_value(item.result),
+        "error_code": item.error_code,
+        "error_message": item.error_message,
+        "requested_at": item.requested_at.isoformat(),
+        "started_at": item.started_at.isoformat() if item.started_at else None,
+        "completed_at": item.completed_at.isoformat() if item.completed_at else None,
+    }
+
+
+def _artifact_response(item: Artifact) -> dict[str, Any]:
+    """序列化 Artifact 引用和完整性信息。"""
+
+    return {
+        "id": item.id,
+        "step_id": item.step_id,
+        "kind": item.kind.value,
+        "name": item.name,
+        "locator": item.locator,
+        "media_type": item.media_type,
+        "size_bytes": item.size_bytes,
+        "sha256": item.sha256,
+        "metadata": _redact_trace_value(item.metadata),
+        "created_at": item.created_at.isoformat(),
+    }
+
+
+def _redact_trace_value(value: Any) -> Any:
+    """递归移除 Trace 中可能包含凭证的键值。"""
+
+    sensitive_fragments = (
+        "token",
+        "cookie",
+        "authorization",
+        "secret",
+        "password",
+        "api_key",
+    )
+    if isinstance(value, dict):
+        return {
+            str(key): (
+                "[REDACTED]"
+                if any(fragment in str(key).lower() for fragment in sensitive_fragments)
+                else _redact_trace_value(item)
+            )
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_redact_trace_value(item) for item in value]
+    return value
