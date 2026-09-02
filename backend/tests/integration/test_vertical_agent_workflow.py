@@ -63,7 +63,7 @@ async def test_persist_step_recovers_without_duplicate_content(session_factory) 
             await service.run(idempotency_key="crash-after-content-commit")
 
         interrupted = store.list_states()[0]
-        assert interrupted.checkpoint_version == 2
+        assert interrupted.checkpoint_version == 3
         assert interrupted.next_step == "persist_content"
         assert session.scalar(select(func.count()).select_from(ContentItemModel)) == 1
 
@@ -72,6 +72,6 @@ async def test_persist_step_recovers_without_duplicate_content(session_factory) 
         final_state = store.load_state(recovered["run_id"])
 
         assert final_state.status.value == "succeeded"
-        assert final_state.checkpoint_version == 3
+        assert final_state.checkpoint_version == 4
         assert session.scalar(select(func.count()).select_from(ContentItemModel)) == 1
         assert len(store.list_artifacts(final_state.run_id)) == 1

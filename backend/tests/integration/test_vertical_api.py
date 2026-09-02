@@ -39,11 +39,20 @@ def test_fixture_vertical_flow_to_manual_handoff(client) -> None:
     trace = client.get(f"/api/v1/agent-runs/{run_payload['run_id']}/trace")
     assert trace.status_code == 200
     trace_payload = trace.json()
-    assert trace_payload["run"]["checkpoint_version"] == 3
-    assert trace_payload["run"]["usage"]["steps"] == 3
+    assert trace_payload["run"]["checkpoint_version"] == 4
+    assert trace_payload["run"]["usage"]["steps"] == 4
     assert [item["tool_name"] for item in trace_payload["tool_calls"]] == [
-        "llm.generate_content"
+        "context.jit_retrieve",
+        "llm.generate_content",
     ]
+    context_call = trace_payload["tool_calls"][0]
+    assert context_call["result"]["selected_item_ids"] == [evidence.json()["id"]]
+    assert context_call["result"]["embedding_provider"] == "none"
+    assert (
+        trace_payload["run"]["state_data"]["context_trace"][0]["injection_reason"]
+        == "jit_retrieval"
+    )
+    assert trace_payload["run"]["state_data"]["context_trace"][0]["token_count"] > 0
     assert trace_payload["artifacts"][0]["name"] == "vertical-mvp-content"
 
     legacy_run = client.get(f"/api/v1/ai/runs/{run_payload['run_id']}")

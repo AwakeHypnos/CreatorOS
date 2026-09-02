@@ -12,6 +12,7 @@ from creatoros.application.vertical_mvp_workflow import (
     GenerateContentStep,
     PersistContentStep,
     ScoreNichesStep,
+    SelectContextStep,
     VerticalMVPAgentService,
 )
 from creatoros.infrastructure.agent_runtime_repository import SQLAlchemyAgentRuntimeStore
@@ -34,6 +35,7 @@ def _comparison_workflow(
         start_step=ScoreNichesStep.name,
         steps={
             ScoreNichesStep.name: ScoreNichesStep(),
+            SelectContextStep.name: SelectContextStep(),
             GenerateContentStep.name: GenerateContentStep(llm, timeout_seconds),
             PersistContentStep.name: PersistContentStep(repository),
         },
@@ -91,13 +93,17 @@ async def test_vertical_mvp_matches_across_custom_and_langgraph_runtimes(
         compared = await langgraph_runtime.run(initial)
 
         assert compared.state.status == custom_state.status
-        assert compared.state.checkpoint_version == custom_state.checkpoint_version == 3
+        assert compared.state.checkpoint_version == custom_state.checkpoint_version == 4
         assert compared.state.output_data == custom_state.output_data
         assert compared.completed_steps == (
             ScoreNichesStep.name,
+            SelectContextStep.name,
             GenerateContentStep.name,
             PersistContentStep.name,
         )
-        assert [tool.tool_name for tool in compared.tool_calls] == ["llm.generate_content"]
+        assert [tool.tool_name for tool in compared.tool_calls] == [
+            "context.jit_retrieve",
+            "llm.generate_content",
+        ]
         assert [artifact.name for artifact in compared.artifacts] == ["vertical-mvp-content"]
         assert session.scalar(select(func.count()).select_from(ContentItemModel)) == 1
