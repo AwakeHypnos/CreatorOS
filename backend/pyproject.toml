@@ -1,6 +1,6 @@
 [project]
 name = "creatoros-backend"
-version = "0.1.0"
+version = "0.2.0a1"
 description = "CreatorOS 模块化单体后端"
 requires-python = ">=3.12"
 dependencies = [
