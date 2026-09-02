@@ -1,5 +1,6 @@
 """CreatorOS 最小自研 step-based Agent Runtime。"""
 
+import asyncio
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -34,6 +35,22 @@ class StepResult:
     artifacts: tuple[Artifact, ...] = ()
 
 
+@dataclass(frozen=True, slots=True)
+class StepPolicy:
+    """声明单个步骤的超时和最大尝试次数。"""
+
+    timeout_seconds: float = 60.0
+    max_attempts: int = 1
+
+    def __post_init__(self) -> None:
+        """拒绝无效超时和无限重试配置。"""
+
+        if self.timeout_seconds <= 0:
+            raise ValueError("timeout_seconds 必须大于 0")
+        if self.max_attempts <= 0:
+            raise ValueError("max_attempts 必须大于 0")
+
+
 class AgentStep(Protocol):
     """定义可由最小 Runtime 执行的单一职责步骤。"""
 
@@ -53,6 +70,7 @@ class AgentWorkflow:
     version: str
     start_step: str
     steps: Mapping[str, AgentStep]
+    step_policies: Mapping[str, StepPolicy] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         """在执行前拒绝空工作流和名称不一致的步骤注册。"""
@@ -64,6 +82,14 @@ class AgentWorkflow:
         for step_name, step in self.steps.items():
             if step_name != step.name:
                 raise ValueError(f"步骤注册名与实现名不一致：{step_name}")
+        unknown_policies = set(self.step_policies) - set(self.steps)
+        if unknown_policies:
+            raise ValueError(f"步骤策略引用未注册步骤：{', '.join(sorted(unknown_policies))}")
+
+    def policy_for(self, step_name: str) -> StepPolicy:
+        """返回步骤显式策略或安全默认策略。"""
+
+        return self.step_policies.get(step_name, StepPolicy())
 
 
 class AgentRuntime:
@@ -84,6 +110,7 @@ class AgentRuntime:
         *,
         now_factory: Callable[[], datetime] = utc_now,
         id_factory: Callable[[], str] = lambda: str(uuid4()),
+        monotonic_factory: Callable[[], float] | None = None,
     ) -> None:
         """注入存储、工作流、时钟和标识生成器以支持确定性测试。"""
 
@@ -91,6 +118,7 @@ class AgentRuntime:
         self.workflow = workflow
         self._now_factory = now_factory
         self._id_factory = id_factory
+        self._monotonic_factory = monotonic_factory
 
     def create(
         self,
@@ -138,19 +166,87 @@ class AgentRuntime:
         self._ensure_run_started(state)
 
         while state.next_step is not None:
+            state = self.store.load_state(run_id)
+            if state.cancel_requested_at is not None:
+                return self._checkpoint_terminal(
+                    state,
+                    AgentRunStatus.CANCELED,
+                    AgentEventType.RUN_CANCELED,
+                    "cancel_requested",
+                )
+            violation = self._budget_violation(state.usage, state.budget, before_step=True)
+            if violation is not None:
+                return self._checkpoint_terminal(
+                    state,
+                    AgentRunStatus.BUDGET_EXCEEDED,
+                    AgentEventType.BUDGET_EXCEEDED,
+                    violation,
+                )
+            if state.next_step is None:
+                return state
             step_name = state.next_step
             step = self.workflow.steps.get(step_name)
             if step is None:
                 raise ValueError(f"未注册的 Agent 步骤：{step_name}")
-            attempt = self._next_attempt(state, step_name)
-            self._record_step_start(state, step_name, attempt)
-            try:
-                result = await step.run(state)
-                self._validate_result(result)
-            except Exception as exc:
-                self._record_step_failure(state, step_name, attempt, exc)
-                raise
-            state = self._checkpoint_step(state, step_name, attempt, result)
+            policy = self.workflow.policy_for(step_name)
+            failed_usage = AgentUsage()
+            while True:
+                refreshed = self.store.load_state(run_id)
+                if refreshed.cancel_requested_at is not None:
+                    return self._checkpoint_terminal(
+                        state,
+                        AgentRunStatus.CANCELED,
+                        AgentEventType.RUN_CANCELED,
+                        "cancel_requested",
+                        usage=self._add_usage(state.usage, failed_usage),
+                    )
+                attempt = self._next_attempt(state, step_name)
+                self._record_step_start(state, step_name, attempt)
+                started_at = self._monotonic()
+                try:
+                    async with asyncio.timeout(policy.timeout_seconds):
+                        result = await step.run(state)
+                    self._validate_result(result)
+                except Exception as exc:
+                    elapsed_ms = self._elapsed_ms(started_at)
+                    failed_usage = self._add_usage(
+                        failed_usage,
+                        AgentUsage(elapsed_ms=elapsed_ms),
+                    )
+                    self._record_step_failure(state, step_name, attempt, exc)
+                    if attempt < policy.max_attempts:
+                        continue
+                    status = (
+                        AgentRunStatus.TIMED_OUT
+                        if isinstance(exc, TimeoutError)
+                        else AgentRunStatus.FAILED
+                    )
+                    event_type = (
+                        AgentEventType.RUN_TIMED_OUT
+                        if status is AgentRunStatus.TIMED_OUT
+                        else AgentEventType.RUN_FAILED
+                    )
+                    return self._checkpoint_terminal(
+                        state,
+                        status,
+                        event_type,
+                        type(exc).__name__,
+                        usage=self._add_usage(state.usage, failed_usage),
+                    )
+                elapsed_ms = self._elapsed_ms(started_at)
+                result_usage = self._add_usage(
+                    result.usage,
+                    AgentUsage(elapsed_ms=elapsed_ms),
+                )
+                usage_delta = self._add_usage(failed_usage, result_usage)
+                state = self._checkpoint_step(
+                    state,
+                    step_name,
+                    attempt,
+                    result,
+                    usage_delta,
+                )
+                break
         return state
 
     def _ensure_run_started(self, state: AgentState) -> None:
@@ -238,29 +334,48 @@ class AgentRuntime:
         step_name: str,
         attempt: int,
         result: StepResult,
+        usage_delta: AgentUsage,
     ) -> AgentState:
         """合并步骤结果，并把完成事件与下一 checkpoint 原子写入。"""
 
         now = self._now()
         succeeded = result.next_step is None
-        usage = AgentUsage(
-            steps=state.usage.steps + 1,
-            tool_calls=state.usage.tool_calls + len(result.tool_calls),
-            input_tokens=state.usage.input_tokens + result.usage.input_tokens,
-            output_tokens=state.usage.output_tokens + result.usage.output_tokens,
-            elapsed_ms=state.usage.elapsed_ms + result.usage.elapsed_ms,
-            cost_usd=state.usage.cost_usd + result.usage.cost_usd,
+        usage = self._add_usage(
+            state.usage,
+            AgentUsage(
+                steps=1,
+                tool_calls=len(result.tool_calls),
+                input_tokens=usage_delta.input_tokens,
+                output_tokens=usage_delta.output_tokens,
+                elapsed_ms=usage_delta.elapsed_ms,
+                cost_usd=usage_delta.cost_usd,
+            ),
         )
+        violation = self._budget_violation(usage, state.budget)
         next_state = replace(
             state,
-            status=AgentRunStatus.SUCCEEDED if succeeded else AgentRunStatus.RUNNING,
-            next_step=result.next_step,
+            status=(
+                AgentRunStatus.BUDGET_EXCEEDED
+                if violation is not None
+                else AgentRunStatus.SUCCEEDED
+                if succeeded
+                else AgentRunStatus.RUNNING
+            ),
+            next_step=None if violation is not None else result.next_step,
             step_index=state.step_index + 1,
             checkpoint_version=state.checkpoint_version + 1,
-            state_data={**state.state_data, **result.state_updates},
-            output_data={**state.output_data, **result.output_updates},
+            state_data=(
+                state.state_data
+                if violation is not None
+                else {**state.state_data, **result.state_updates}
+            ),
+            output_data=(
+                state.output_data
+                if violation is not None
+                else {**state.output_data, **result.output_updates}
+            ),
             usage=usage,
-            last_error=None,
+            last_error=violation,
             updated_at=now,
         )
         existing = self.store.list_events(state.run_id)
@@ -315,7 +430,19 @@ class AgentRuntime:
             )
         )
         sequence += 1
-        if succeeded:
+        if violation is not None:
+            events.append(
+                self._event(
+                    state.run_id,
+                    sequence,
+                    AgentEventType.BUDGET_EXCEEDED,
+                    payload={
+                        "checkpoint_version": next_state.checkpoint_version,
+                        "reason": violation,
+                    },
+                )
+            )
+        elif succeeded:
             events.append(
                 self._event(
                     state.run_id,
@@ -331,6 +458,122 @@ class AgentRuntime:
             artifacts=result.artifacts,
         )
         return next_state
+
+    def _checkpoint_terminal(
+        self,
+        state: AgentState,
+        status: AgentRunStatus,
+        event_type: AgentEventType,
+        reason: str,
+        *,
+        usage: AgentUsage | None = None,
+    ) -> AgentState:
+        """把取消、超时、失败或预算耗尽保存为可恢复的终止 checkpoint。"""
+
+        next_state = replace(
+            state,
+            status=status,
+            next_step=None,
+            checkpoint_version=state.checkpoint_version + 1,
+            usage=usage or state.usage,
+            last_error=reason,
+            updated_at=self._now(),
+        )
+        existing = self.store.list_events(state.run_id)
+        sequence = self._next_sequence(existing)
+        events = [
+            self._event(
+                state.run_id,
+                sequence,
+                AgentEventType.CHECKPOINT_SAVED,
+                payload={"checkpoint_version": next_state.checkpoint_version},
+            ),
+            self._event(
+                state.run_id,
+                sequence + 1,
+                event_type,
+                payload={
+                    "checkpoint_version": next_state.checkpoint_version,
+                    "reason": reason,
+                },
+            ),
+        ]
+        self.store.save_checkpoint(next_state, events)
+        return next_state
+
+    @staticmethod
+    def _add_usage(left: AgentUsage, right: AgentUsage) -> AgentUsage:
+        """累加两个非负预算用量。"""
+
+        return AgentUsage(
+            steps=left.steps + right.steps,
+            tool_calls=left.tool_calls + right.tool_calls,
+            input_tokens=left.input_tokens + right.input_tokens,
+            output_tokens=left.output_tokens + right.output_tokens,
+            elapsed_ms=left.elapsed_ms + right.elapsed_ms,
+            cost_usd=left.cost_usd + right.cost_usd,
+        )
+
+    @staticmethod
+    def _budget_violation(
+        usage: AgentUsage,
+        budget: AgentBudget,
+        *,
+        before_step: bool = False,
+    ) -> str | None:
+        """按稳定顺序返回首个超出预算的原因代码。"""
+
+        checks = (
+            (
+                usage.steps >= budget.max_steps
+                if before_step
+                else usage.steps > budget.max_steps,
+                "max_steps",
+            ),
+            (
+                usage.tool_calls >= budget.max_tool_calls
+                if before_step
+                else usage.tool_calls > budget.max_tool_calls,
+                "max_tool_calls",
+            ),
+            (
+                usage.input_tokens >= budget.max_input_tokens
+                if before_step
+                else usage.input_tokens > budget.max_input_tokens,
+                "max_input_tokens",
+            ),
+            (
+                usage.output_tokens >= budget.max_output_tokens
+                if before_step
+                else usage.output_tokens > budget.max_output_tokens,
+                "max_output_tokens",
+            ),
+            (
+                usage.elapsed_ms >= budget.max_elapsed_seconds * 1000
+                if before_step
+                else usage.elapsed_ms > budget.max_elapsed_seconds * 1000,
+                "max_elapsed_seconds",
+            ),
+            (
+                usage.cost_usd >= budget.max_cost_usd
+                if before_step
+                else usage.cost_usd > budget.max_cost_usd,
+                "max_cost_usd",
+            ),
+        )
+        return next((reason for exceeded, reason in checks if exceeded), None)
+
+    def _monotonic(self) -> float:
+        """读取单调时钟；未注入时使用事件循环时钟。"""
+
+        if self._monotonic_factory is not None:
+            return self._monotonic_factory()
+        return asyncio.get_running_loop().time()
+
+    def _elapsed_ms(self, started_at: float) -> int:
+        """把单调时钟差转换为非负毫秒。"""
+
+        return max(0, round((self._monotonic() - started_at) * 1000))
 
     def _next_attempt(self, state: AgentState, step_name: str) -> int:
         """按当前 checkpoint 内该步骤的失败次数计算下一尝试序号。"""
