@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 
 import { apiRequest } from "@/lib/api";
 import {
@@ -311,8 +312,11 @@ export function WorkspaceApp() {
       <header className="hero">
         <nav className="nav">
           <div className="brand"><span className="brand-mark">C</span>CreatorOS</div>
-          <div className={`connection ${error ? "is-error" : ""}`}>
-            <span className="connection-dot" />{message}
+          <div className="nav-actions">
+            <Link className="trace-link" href="/trace">AI Trace</Link>
+            <div className={`connection ${error ? "is-error" : ""}`}>
+              <span className="connection-dot" />{message}
+            </div>
           </div>
         </nav>
         <div className="hero-grid">

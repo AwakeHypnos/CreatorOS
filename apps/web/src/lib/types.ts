@@ -102,6 +102,88 @@ export type StrategyMemory = {
   revoked: boolean;
 };
 
+/** Agent Run 已消耗的确定性预算计数。 */
+export type AgentUsage = {
+  steps: number;
+  tool_calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  elapsed_ms: number;
+  cost_usd: number;
+};
+
+/** Trace 列表与详情共用的 Agent Run 当前状态。 */
+export type AgentRun = {
+  run_id: string;
+  thread_id: string;
+  workflow_name: string;
+  workflow_version: string;
+  status: string;
+  next_step: string | null;
+  step_index: number;
+  checkpoint_version: number;
+  budget: Record<string, number>;
+  usage: AgentUsage;
+  cancel_requested_at: string | null;
+  last_error: string | null;
+  created_at: string;
+  updated_at: string;
+  input_data?: Record<string, unknown>;
+  state_data?: Record<string, unknown>;
+  output_data?: Record<string, unknown>;
+};
+
+/** 按 Run 内序号排序的不可变 Runtime 事件。 */
+export type AgentEvent = {
+  id: string;
+  sequence: number;
+  event_type: string;
+  occurred_at: string;
+  step_id: string | null;
+  tool_call_id: string | null;
+  artifact_id: string | null;
+  payload: Record<string, unknown>;
+};
+
+/** Trace 页面展示的脱敏 Tool 调用事实。 */
+export type AgentToolCall = {
+  id: string;
+  step_id: string;
+  tool_name: string;
+  status: string;
+  attempt: number;
+  timeout_seconds: number;
+  arguments: Record<string, unknown>;
+  result: Record<string, unknown> | null;
+  error_code: string | null;
+  error_message: string | null;
+  requested_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+};
+
+/** Trace 页面展示的 Artifact 引用与完整性元数据。 */
+export type AgentArtifact = {
+  id: string;
+  step_id: string;
+  kind: string;
+  name: string;
+  locator: string;
+  media_type: string;
+  size_bytes: number;
+  sha256: string | null;
+  metadata: Record<string, unknown>;
+  created_at: string;
+};
+
+/** 聚合单个 Run 的 checkpoint、事件、Tool 和 Artifact。 */
+export type AgentTrace = {
+  run: AgentRun;
+  events: AgentEvent[];
+  tool_calls: AgentToolCall[];
+  artifacts: AgentArtifact[];
+};
+
 /** 将平台内部标识转换为用户可读名称。 */
 export function platformLabel(platform: string) {
   return (
@@ -122,4 +204,43 @@ export function sourceLabel(source: Evidence["source_type"]) {
     licensed: "许可数据",
     fixture: "Fixture 演示",
   }[source];
+}
+
+/** 将 Agent Run 状态转换为 Trace 页面使用的中文标签。 */
+export function agentStatusLabel(status: string) {
+  return (
+    {
+      created: "已创建",
+      running: "运行中",
+      waiting: "等待中",
+      succeeded: "已完成",
+      failed: "失败",
+      canceled: "已取消",
+      timed_out: "已超时",
+      budget_exceeded: "预算耗尽",
+    }[status] ?? status
+  );
+}
+
+/** 将 Runtime 事件类型转换为紧凑的中文说明。 */
+export function agentEventLabel(eventType: string) {
+  return (
+    {
+      run_created: "Run 已创建",
+      run_started: "Run 已启动",
+      step_started: "步骤开始",
+      step_completed: "步骤完成",
+      step_failed: "步骤失败",
+      retry_scheduled: "安排重试",
+      tool_call_requested: "Tool 已请求",
+      tool_call_completed: "Tool 已完成",
+      artifact_created: "产物已创建",
+      checkpoint_saved: "Checkpoint 已保存",
+      run_succeeded: "Run 已完成",
+      run_failed: "Run 失败",
+      run_canceled: "Run 已取消",
+      run_timed_out: "Run 已超时",
+      budget_exceeded: "预算耗尽",
+    }[eventType] ?? eventType
+  );
 }
