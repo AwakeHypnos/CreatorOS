@@ -31,7 +31,11 @@ def _seed_trace(session_factory) -> None:
         workflow_name="trace-workflow",
         workflow_version="1",
         next_step="inspect",
-        input_data={"topic": "Trace", "api_token": "must-not-leak"},
+        input_data={
+            "topic": "Trace",
+            "api_token": "must-not-leak",
+            "token_count": 42,
+        },
         created_at=now,
         updated_at=now,
     )
@@ -128,6 +132,9 @@ def test_trace_api_lists_runs_and_returns_redacted_facts(client, session_factory
     assert trace.status_code == 200
     payload = trace.json()
     assert payload["run"]["input_data"]["api_token"] == "[REDACTED]"
+    assert payload["run"]["input_data"]["token_count"] == 42
+    assert payload["run"]["budget"]["max_input_tokens"] == 100_000
+    assert payload["run"]["usage"]["input_tokens"] == 0
     assert payload["events"][1]["payload"]["secret_key"] == "[REDACTED]"
     assert payload["tool_calls"][0]["arguments"]["authorization"] == "[REDACTED]"
     assert payload["tool_calls"][0]["result"]["nested"]["cookie"] == "[REDACTED]"

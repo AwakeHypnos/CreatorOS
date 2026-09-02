@@ -753,19 +753,11 @@ def _artifact_response(item: Artifact) -> dict[str, Any]:
 def _redact_trace_value(value: Any) -> Any:
     """递归移除 Trace 中可能包含凭证的键值。"""
 
-    sensitive_fragments = (
-        "token",
-        "cookie",
-        "authorization",
-        "secret",
-        "password",
-        "api_key",
-    )
     if isinstance(value, dict):
         return {
             str(key): (
                 "[REDACTED]"
-                if any(fragment in str(key).lower() for fragment in sensitive_fragments)
+                if _is_sensitive_trace_key(str(key))
                 else _redact_trace_value(item)
             )
             for key, item in value.items()
@@ -773,3 +765,15 @@ def _redact_trace_value(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [_redact_trace_value(item) for item in value]
     return value
+
+
+def _is_sensitive_trace_key(key: str) -> bool:
+    """识别凭证字段，同时保留 input_tokens 等非敏感计数。"""
+
+    normalized = key.lower().replace("-", "_")
+    if any(
+        fragment in normalized
+        for fragment in ("cookie", "authorization", "secret", "password", "api_key")
+    ):
+        return True
+    return normalized == "token" or normalized.endswith("_token") or normalized.endswith("token")
