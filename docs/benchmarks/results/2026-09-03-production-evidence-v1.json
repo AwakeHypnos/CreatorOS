@@ -1,0 +1,162 @@
+{
+  "benchmark_version": "creatoros-production-evidence-v1",
+  "observed_at": "2026-09-02T17:52:38.688228+00:00",
+  "git_commit": "3bdab5aad03cb1d9bc2b3343ea8d1659edf2e9d2",
+  "git_dirty": false,
+  "python_version": "3.14.5",
+  "platform": "Windows-11-10.0.26200-SP0",
+  "iterations": 5,
+  "all_passed": true,
+  "suites": [
+    {
+      "node_id": "tests/fault_injection/test_production_faults.py",
+      "command": "python.exe -m pytest tests/fault_injection/test_production_faults.py -q",
+      "pass_rate": 1.0,
+      "passed_runs": 5,
+      "failed_runs": 0,
+      "duration_seconds": {
+        "min": 2.180344,
+        "median": 2.205353,
+        "p95": 2.2580394,
+        "max": 2.258342
+      },
+      "runs": [
+        {
+          "iteration": 1,
+          "passed": true,
+          "exit_code": 0,
+          "duration_seconds": 2.18713,
+          "summary": "5 passed in 0.18s"
+        },
+        {
+          "iteration": 2,
+          "passed": true,
+          "exit_code": 0,
+          "duration_seconds": 2.258342,
+          "summary": "5 passed in 0.19s"
+        },
+        {
+          "iteration": 3,
+          "passed": true,
+          "exit_code": 0,
+          "duration_seconds": 2.180344,
+          "summary": "5 passed in 0.19s"
+        },
+        {
+          "iteration": 4,
+          "passed": true,
+          "exit_code": 0,
+          "duration_seconds": 2.205353,
+          "summary": "5 passed in 0.19s"
+        },
+        {
+          "iteration": 5,
+          "passed": true,
+          "exit_code": 0,
+          "duration_seconds": 2.256829,
+          "summary": "5 passed in 0.18s"
+        }
+      ]
+    },
+    {
+      "node_id": "tests/evals/test_context_retrieval_eval.py",
+      "command": "python.exe -m pytest tests/evals/test_context_retrieval_eval.py -q",
+      "pass_rate": 1.0,
+      "passed_runs": 5,
+      "failed_runs": 0,
+      "duration_seconds": {
+        "min": 2.031366,
+        "median": 2.176849,
+        "p95": 2.2629102000000003,
+        "max": 2.277636
+      },
+      "runs": [
+        {
+          "iteration": 1,
+          "passed": true,
+          "exit_code": 0,
+          "duration_seconds": 2.031366,
+          "summary": "6 passed in 0.02s"
+        },
+        {
+          "iteration": 2,
+          "passed": true,
+          "exit_code": 0,
+          "duration_seconds": 2.121341,
+          "summary": "6 passed in 0.02s"
+        },
+        {
+          "iteration": 3,
+          "passed": true,
+          "exit_code": 0,
+          "duration_seconds": 2.176849,
+          "summary": "6 passed in 0.02s"
+        },
+        {
+          "iteration": 4,
+          "passed": true,
+          "exit_code": 0,
+          "duration_seconds": 2.204007,
+          "summary": "6 passed in 0.02s"
+        },
+        {
+          "iteration": 5,
+          "passed": true,
+          "exit_code": 0,
+          "duration_seconds": 2.277636,
+          "summary": "6 passed in 0.03s"
+        }
+      ]
+    },
+    {
+      "node_id": "tests/integration/test_delegated_content_pipeline.py",
+      "command": "python.exe -m pytest tests/integration/test_delegated_content_pipeline.py -q",
+      "pass_rate": 1.0,
+      "passed_runs": 5,
+      "failed_runs": 0,
+      "duration_seconds": {
+        "min": 2.24594,
+        "median": 2.267488,
+        "p95": 2.4519116,
+        "max": 2.482218
+      },
+      "runs": [
+        {
+          "iteration": 1,
+          "passed": true,
+          "exit_code": 0,
+          "duration_seconds": 2.482218,
+          "summary": "2 passed in 0.12s"
+        },
+        {
+          "iteration": 2,
+          "passed": true,
+          "exit_code": 0,
+          "duration_seconds": 2.330686,
+          "summary": "2 passed in 0.11s"
+        },
+        {
+          "iteration": 3,
+          "passed": true,
+          "exit_code": 0,
+          "duration_seconds": 2.254009,
+          "summary": "2 passed in 0.11s"
+        },
+        {
+          "iteration": 4,
+          "passed": true,
+          "exit_code": 0,
+          "duration_seconds": 2.267488,
+          "summary": "2 passed in 0.11s"
+        },
+        {
+          "iteration": 5,
+          "passed": true,
+          "exit_code": 0,
+          "duration_seconds": 2.24594,
+          "summary": "2 passed in 0.11s"
+        }
+      ]
+    }
+  ]
+}
