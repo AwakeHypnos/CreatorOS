@@ -21,7 +21,7 @@ from creatoros.config import Settings, get_settings
 from creatoros.domain.agent_runtime import AgentEvent, AgentState, Artifact, ToolCall
 from creatoros.domain.models import DataSourceType, PublicationState, utc_now
 from creatoros.infrastructure.agent_runtime_repository import SQLAlchemyAgentRuntimeStore
-from creatoros.infrastructure.database import get_session
+from creatoros.infrastructure.database import StrategyMemoryCandidateModel, get_session
 from creatoros.infrastructure.llm import FixtureLLMAdapter, OpenAICompatibleLLMAdapter
 from creatoros.infrastructure.repository import SQLAlchemyRepository
 from creatoros.infrastructure.wechat import WeChatOfficialConnector
@@ -548,6 +548,8 @@ def decide_strategy_memory(
         memory = repository.set_strategy_memory(memory_id, payload.confirmed)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     return _memory_response(memory)
 
 
@@ -683,12 +685,29 @@ def _platform_response(repository: SQLAlchemyRepository) -> list[dict[str, Any]]
 def _memory_response(memory) -> dict[str, Any]:
     """序列化策略记忆的确认与撤销状态。"""
 
+    if isinstance(memory, StrategyMemoryCandidateModel):
+        return {
+            "id": memory.id,
+            "content": memory.content,
+            "evidence_ids": memory.evidence_ids,
+            "status": memory.status,
+            "confirmed": False,
+            "revoked": memory.status == "rejected",
+            "source_thread_id": memory.source_thread_id,
+            "source_run_id": memory.source_run_id,
+            "expires_at": memory.expires_at.isoformat() if memory.expires_at else None,
+        }
     return {
         "id": memory.id,
         "content": memory.content,
         "evidence_ids": memory.evidence_ids,
+        "status": memory.status,
         "confirmed": memory.confirmed,
         "revoked": memory.revoked,
+        "source_candidate_ids": memory.source_candidate_ids,
+        "confirmed_by": memory.confirmed_by,
+        "confirmed_at": memory.confirmed_at.isoformat() if memory.confirmed_at else None,
+        "expires_at": memory.expires_at.isoformat() if memory.expires_at else None,
     }
 
 
@@ -782,9 +801,7 @@ def _redact_trace_value(value: Any) -> Any:
     if isinstance(value, dict):
         return {
             str(key): (
-                "[REDACTED]"
-                if _is_sensitive_trace_key(str(key))
-                else _redact_trace_value(item)
+                "[REDACTED]" if _is_sensitive_trace_key(str(key)) else _redact_trace_value(item)
             )
             for key, item in value.items()
         }

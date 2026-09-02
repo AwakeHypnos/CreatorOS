@@ -20,6 +20,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 from creatoros.config import get_settings
+from creatoros.domain.memory import MemoryCandidateStatus, StrategyMemoryStatus
 from creatoros.domain.models import utc_now
 
 
@@ -207,9 +208,7 @@ class AgentCheckpointModel(Base):
     """按版本保存每个已完成步骤后的完整 AgentState 快照。"""
 
     __tablename__ = "agent_checkpoints"
-    __table_args__ = (
-        UniqueConstraint("run_id", "version", name="uq_agent_checkpoint_version"),
-    )
+    __table_args__ = (UniqueConstraint("run_id", "version", name="uq_agent_checkpoint_version"),)
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
@@ -226,9 +225,7 @@ class AgentEventRecordModel(Base):
     """以 Run 内严格递增序号保存不可变 Agent Trace 事件。"""
 
     __tablename__ = "agent_events"
-    __table_args__ = (
-        UniqueConstraint("run_id", "sequence", name="uq_agent_event_sequence"),
-    )
+    __table_args__ = (UniqueConstraint("run_id", "sequence", name="uq_agent_event_sequence"),)
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
@@ -239,9 +236,7 @@ class AgentEventRecordModel(Base):
     tool_call_id: Mapped[str | None] = mapped_column(
         ForeignKey("agent_tool_calls.id"), nullable=True
     )
-    artifact_id: Mapped[str | None] = mapped_column(
-        ForeignKey("agent_artifacts.id"), nullable=True
-    )
+    artifact_id: Mapped[str | None] = mapped_column(ForeignKey("agent_artifacts.id"), nullable=True)
     payload_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
@@ -339,8 +334,40 @@ class MetricObservationModel(Base):
     raw_batch_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
+class StrategyMemoryCandidateModel(Base):
+    """保存从线程提取但尚未获得人工确认的策略候选。"""
+
+    __tablename__ = "strategy_memory_candidates"
+    __table_args__ = (
+        UniqueConstraint(
+            "workspace_id",
+            "source_run_id",
+            "merge_key",
+            name="uq_memory_candidate_run_merge_key",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    content: Mapped[str] = mapped_column(Text)
+    evidence_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
+    source_thread_id: Mapped[str] = mapped_column(String(128), index=True)
+    source_run_id: Mapped[str] = mapped_column(String(64), index=True)
+    extraction_reason: Mapped[str] = mapped_column(Text)
+    merge_key: Mapped[str] = mapped_column(String(255), index=True)
+    status: Mapped[str] = mapped_column(
+        String(32),
+        default=MemoryCandidateStatus.PROPOSED.value,
+        index=True,
+    )
+    proposed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    resolution_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
 class StrategyMemoryModel(Base):
-    """保存只有用户确认后才生效的策略记忆。"""
+    """只保存经过人工确认且可独立过期或撤销的长期策略记忆。"""
 
     __tablename__ = "strategy_memories"
 
@@ -348,9 +375,23 @@ class StrategyMemoryModel(Base):
     workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
     content: Mapped[str] = mapped_column(Text)
     evidence_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
-    confirmed: Mapped[bool] = mapped_column(Boolean, default=False)
+    source_candidate_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
+    merge_key: Mapped[str] = mapped_column(String(255), index=True)
+    status: Mapped[str] = mapped_column(
+        String(32),
+        default=StrategyMemoryStatus.ACTIVE.value,
+        index=True,
+    )
+    confirmed_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    supersedes_memory_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # 兼容旧 API 字段；真实可注入状态始终由 status 和 expires_at 决定。
+    confirmed: Mapped[bool] = mapped_column(Boolean, default=True)
     revoked: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
 class OutboxEventModel(Base):

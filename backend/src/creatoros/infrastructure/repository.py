@@ -1,12 +1,13 @@
 """CreatorOS 应用端口的 SQLAlchemy 持久化实现。"""
 
 from statistics import median
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
+from creatoros.domain.memory import MemoryCandidateStatus, StrategyMemoryStatus
 from creatoros.domain.models import CapabilitySnapshot, PublicationState, utc_now
 from creatoros.infrastructure.database import (
     AIRunModel,
@@ -21,6 +22,7 @@ from creatoros.infrastructure.database import (
     OutboxEventModel,
     PlatformConnectionModel,
     PublicationPlanModel,
+    StrategyMemoryCandidateModel,
     StrategyMemoryModel,
     WorkspaceModel,
 )
@@ -508,28 +510,89 @@ class SQLAlchemyRepository:
             "evidence_ids": [current.id, *[item.id for item in history]],
         }
 
-    def create_strategy_memory(self, content: str, evidence_ids: list[str]) -> StrategyMemoryModel:
-        """创建待用户确认的策略记忆候选。"""
+    def create_strategy_memory(
+        self,
+        content: str,
+        evidence_ids: list[str],
+    ) -> StrategyMemoryCandidateModel:
+        """兼容旧入口，但只创建不可注入的策略记忆候选。"""
 
-        memory = StrategyMemoryModel(
-            id=str(uuid4()),
+        candidate_id = str(uuid4())
+        candidate = StrategyMemoryCandidateModel(
+            id=candidate_id,
             workspace_id=self.workspace_id,
             content=content,
             evidence_ids=evidence_ids,
+            source_thread_id="manual-review",
+            source_run_id=f"manual-{candidate_id}",
+            extraction_reason="用户从复盘结果手动提出",
+            merge_key=f"manual:{candidate_id}",
+            status=MemoryCandidateStatus.PROPOSED.value,
+        )
+        self.session.add(candidate)
+        self._audit("strategy_memory.proposed", "system", candidate.id, {})
+        self.session.commit()
+        return candidate
+
+    def set_strategy_memory(
+        self,
+        memory_id: str,
+        confirmed: bool,
+    ) -> StrategyMemoryModel | StrategyMemoryCandidateModel:
+        """由用户把候选提升为长期记忆，或拒绝、撤销已有记忆。"""
+
+        memory = self.session.get(StrategyMemoryModel, memory_id)
+        if memory is not None and memory.workspace_id == self.workspace_id:
+            if confirmed:
+                return memory
+            memory.status = StrategyMemoryStatus.REVOKED.value
+            memory.revoked = True
+            memory.updated_at = utc_now()
+            self._audit("strategy_memory.revoked", "demo-admin", memory.id, {})
+            self.session.commit()
+            return memory
+
+        candidate = cast(
+            StrategyMemoryCandidateModel,
+            self._owned(StrategyMemoryCandidateModel, memory_id),
+        )
+        if candidate.status != MemoryCandidateStatus.PROPOSED.value:
+            raise ValueError("策略记忆候选已经完成决策")
+        now = utc_now()
+        if candidate.expires_at is not None and candidate.expires_at <= now:
+            candidate.status = MemoryCandidateStatus.EXPIRED.value
+            candidate.resolved_at = now
+            candidate.resolution_id = "ttl-expired"
+            self.session.commit()
+            raise ValueError("策略记忆候选已过期")
+        if not confirmed:
+            candidate.status = MemoryCandidateStatus.REJECTED.value
+            candidate.resolved_at = now
+            candidate.resolution_id = f"decision-{uuid4()}"
+            self._audit("strategy_memory.rejected", "demo-admin", candidate.id, {})
+            self.session.commit()
+            return candidate
+
+        memory = StrategyMemoryModel(
+            id=candidate.id,
+            workspace_id=self.workspace_id,
+            content=candidate.content,
+            evidence_ids=candidate.evidence_ids,
+            source_candidate_ids=[candidate.id],
+            merge_key=candidate.merge_key,
+            status=StrategyMemoryStatus.ACTIVE.value,
+            confirmed_by="demo-admin",
+            confirmed_at=now,
+            confirmed=True,
+            revoked=False,
+            created_at=now,
+            updated_at=now,
         )
         self.session.add(memory)
-        self._audit("strategy_memory.proposed", "system", memory.id, {})
-        self.session.commit()
-        return memory
-
-    def set_strategy_memory(self, memory_id: str, confirmed: bool) -> StrategyMemoryModel:
-        """由用户确认或撤销策略记忆。"""
-
-        memory = self._owned(StrategyMemoryModel, memory_id)
-        memory.confirmed = confirmed
-        memory.revoked = not confirmed
-        event = "strategy_memory.confirmed" if confirmed else "strategy_memory.revoked"
-        self._audit(event, "demo-admin", memory.id, {})
+        candidate.status = MemoryCandidateStatus.CONFIRMED.value
+        candidate.resolved_at = now
+        candidate.resolution_id = memory.id
+        self._audit("strategy_memory.confirmed", "demo-admin", memory.id, {})
         self.session.commit()
         return memory
 

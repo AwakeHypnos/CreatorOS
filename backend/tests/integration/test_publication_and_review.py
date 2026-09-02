@@ -3,8 +3,13 @@
 from datetime import UTC, datetime
 
 import pytest
+from sqlalchemy import func, select
 
 from creatoros.application.services import PublicationService
+from creatoros.infrastructure.database import (
+    StrategyMemoryCandidateModel,
+    StrategyMemoryModel,
+)
 from creatoros.infrastructure.repository import SQLAlchemyRepository
 
 
@@ -86,9 +91,7 @@ def test_content_bundle_replay_is_idempotent_and_rejects_drift(session_factory) 
         "topic": "可恢复持久化",
         "canonical_text": "内容副作用必须按 Run 幂等。",
         "fact_list": ["Worker 可能在提交后中断。"],
-        "variants": {
-            "douyin": {"title": "可恢复", "body": "正文", "tags": ["Runtime"]}
-        },
+        "variants": {"douyin": {"title": "可恢复", "body": "正文", "tags": ["Runtime"]}},
         "risk_status": "passed",
         "risk_items": [],
     }
@@ -147,12 +150,41 @@ def test_metric_review_and_memory_confirmation(client) -> None:
         },
     )
     assert memory.json()["confirmed"] is False
+    assert memory.json()["status"] == "proposed"
 
     confirmed = client.post(
         f"/api/v1/strategy-memories/{memory.json()['id']}/decision",
         json={"confirmed": True},
     )
     assert confirmed.json()["confirmed"] is True
+    assert confirmed.json()["status"] == "active"
+    assert confirmed.json()["source_candidate_ids"] == [memory.json()["id"]]
+
+    revoked = client.post(
+        f"/api/v1/strategy-memories/{memory.json()['id']}/decision",
+        json={"confirmed": False},
+    )
+    assert revoked.json()["status"] == "revoked"
+    assert revoked.json()["revoked"] is True
+
+
+def test_memory_candidate_and_long_term_memory_use_separate_tables(session_factory) -> None:
+    """模型候选在人工确认前不得出现在长期策略记忆表。"""
+
+    with session_factory() as session:
+        repository = SQLAlchemyRepository(session, "workspace-a")
+        repository.ensure_workspace()
+
+        candidate = repository.create_strategy_memory("验证晚间发布窗口", ["metric-1"])
+
+        assert session.scalar(select(func.count()).select_from(StrategyMemoryCandidateModel)) == 1
+        assert session.scalar(select(func.count()).select_from(StrategyMemoryModel)) == 0
+
+        memory = repository.set_strategy_memory(candidate.id, True)
+
+        assert isinstance(memory, StrategyMemoryModel)
+        assert session.scalar(select(func.count()).select_from(StrategyMemoryModel)) == 1
+        assert memory.source_candidate_ids == [candidate.id]
 
 
 def test_csv_evidence_import_tracks_batch(client) -> None:
