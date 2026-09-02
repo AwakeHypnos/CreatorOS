@@ -9,13 +9,14 @@ dependencies = [
   "fastapi>=0.116.1",
   "httpx>=0.28.1",
   "openai>=1.99.0",
+  "pgvector>=0.5.0",
   "psycopg[binary]>=3.2.9",
   "pydantic>=2.11.7",
   "pydantic-settings>=2.10.1",
   "python-calamine>=0.5.3",
   "python-multipart>=0.0.20",
   "sqlalchemy>=2.0.43",
-  "uvicorn[standard]>=0.35.0"
+  "uvicorn[standard]>=0.35.0",
 ]
 
 [dependency-groups]
