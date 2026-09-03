@@ -4,6 +4,7 @@ import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 
 import { apiRequest } from "@/lib/api";
+import { AccountIntelligencePanel } from "./account-intelligence-panel";
 import {
   BootstrapData,
   ContentItem,
@@ -51,6 +52,7 @@ export function WorkspaceApp() {
   const [message, setMessage] = useState("正在连接工作台…");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [accountLookupCompleted, setAccountLookupCompleted] = useState(false);
 
   /** 并行载入工作空间摘要和证据，避免首屏请求瀑布。 */
   const refresh = useCallback(async () => {
@@ -76,6 +78,7 @@ export function WorkspaceApp() {
 
   const completedSteps = useMemo(
     () => [
+      accountLookupCompleted,
       Boolean(bootstrap?.profile),
       evidence.length > 0,
       Boolean(workflow),
@@ -83,7 +86,15 @@ export function WorkspaceApp() {
       Boolean(plan?.approved_by),
       Boolean(review),
     ],
-    [bootstrap?.profile, content, evidence.length, plan?.approved_by, review, workflow],
+    [
+      accountLookupCompleted,
+      bootstrap?.profile,
+      content,
+      evidence.length,
+      plan?.approved_by,
+      review,
+      workflow,
+    ],
   );
 
   /** 统一处理有副作用的用户动作并提供可见反馈。 */
@@ -340,7 +351,7 @@ export function WorkspaceApp() {
 
       <section className="workspace-shell">
         <aside className="rail">
-          {["画像", "证据", "创作", "审核", "发布", "复盘"].map((label, index) => (
+          {["账号", "画像", "证据", "创作", "审核", "发布", "复盘"].map((label, index) => (
             <div className={`rail-step ${completedSteps[index] ? "is-done" : ""}`} key={label}>
               <span>{completedSteps[index] ? "✓" : index + 1}</span>{label}
             </div>
@@ -348,6 +359,8 @@ export function WorkspaceApp() {
         </aside>
 
         <div className="workspace">
+          <AccountIntelligencePanel onResolved={() => setAccountLookupCompleted(true)} />
+
           <section className="section-card" id="profile">
             <div className="section-heading">
               <div><p className="step-label">01 · 创作者画像</p><h2>先定义你能持续提供什么</h2></div>

@@ -1,6 +1,6 @@
 """创建可恢复 Agent Runtime 的状态、checkpoint 与 Trace 表。
 
-Revision ID: 0002
+Revision ID: 0002_agent_runtime
 Revises: 0001
 Create Date: 2026-09-02
 """
@@ -15,7 +15,7 @@ from creatoros.infrastructure.database import (
     AgentToolCallModel,
 )
 
-revision = "0002"
+revision = "0002_agent_runtime"
 down_revision = "0001"
 branch_labels = None
 depends_on = None

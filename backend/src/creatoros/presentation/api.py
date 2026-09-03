@@ -3,7 +3,7 @@
 import csv
 import io
 from dataclasses import asdict
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Any
 from uuid import uuid4
 
@@ -11,7 +11,8 @@ from fastapi import APIRouter, Depends, File, Header, HTTPException, UploadFile,
 from python_calamine import CalamineWorkbook
 from sqlalchemy.orm import Session
 
-from creatoros.application.ports import LLMPort
+from creatoros.application.account_intelligence import AccountIntelligenceService
+from creatoros.application.ports import AccountIntelligenceSource, LLMPort
 from creatoros.application.services import (
     PublicationService,
     RiskService,
@@ -20,12 +21,14 @@ from creatoros.application.vertical_mvp_workflow import VerticalMVPAgentService
 from creatoros.config import Settings, get_settings
 from creatoros.domain.agent_runtime import AgentEvent, AgentState, Artifact, ToolCall
 from creatoros.domain.models import DataSourceType, PublicationState, utc_now
+from creatoros.infrastructure.account_intelligence import build_account_intelligence_sources
 from creatoros.infrastructure.agent_runtime_repository import SQLAlchemyAgentRuntimeStore
 from creatoros.infrastructure.database import StrategyMemoryCandidateModel, get_session
 from creatoros.infrastructure.llm import FixtureLLMAdapter, OpenAICompatibleLLMAdapter
 from creatoros.infrastructure.repository import SQLAlchemyRepository
 from creatoros.infrastructure.wechat import WeChatOfficialConnector
 from creatoros.presentation.schemas import (
+    AccountIntelligenceLookupInput,
     ApprovalInput,
     CapabilityVerificationInput,
     ContentEditInput,
@@ -120,6 +123,23 @@ def get_publication_service(
     return PublicationService(repository, WeChatOfficialConnector(settings))
 
 
+def get_account_intelligence_sources(
+    settings: Settings = Depends(get_settings),
+) -> list[AccountIntelligenceSource]:
+    """构建当前环境真实配置的数据 API 与网页来源。"""
+
+    return build_account_intelligence_sources(settings)
+
+
+def get_account_intelligence_service(
+    repository: SQLAlchemyRepository = Depends(get_repository),
+    sources: list[AccountIntelligenceSource] = Depends(get_account_intelligence_sources),
+) -> AccountIntelligenceService:
+    """构建账号情报聚合服务并绑定当前工作空间。"""
+
+    return AccountIntelligenceService(repository, sources)
+
+
 @router.get("/bootstrap", dependencies=[Depends(require_admin)])
 def bootstrap(repository: SQLAlchemyRepository = Depends(get_repository)) -> dict[str, Any]:
     """返回 Web 首屏所需的能力状态和当前工作空间摘要。"""
@@ -140,6 +160,34 @@ def list_platforms(
     """列出四个平台的设计基线与当前连接能力。"""
 
     return _platform_response(repository)
+
+
+@router.post("/account-intelligence/lookups", dependencies=[Depends(require_admin)])
+async def create_account_intelligence_lookup(
+    payload: AccountIntelligenceLookupInput,
+    service: AccountIntelligenceService = Depends(get_account_intelligence_service),
+) -> dict[str, Any]:
+    """查询账号公开资料、作品指标与店铺商品，并逐字段记录来源。"""
+
+    snapshot = await service.lookup(payload.platform, payload.query, payload.methods)
+    return _account_intelligence_response(snapshot)
+
+
+@router.get(
+    "/account-intelligence/lookups/{snapshot_id}",
+    dependencies=[Depends(require_admin)],
+)
+def get_account_intelligence_lookup(
+    snapshot_id: str,
+    repository: SQLAlchemyRepository = Depends(get_repository),
+) -> dict[str, Any]:
+    """读取已完成的账号情报快照，避免重复外部请求。"""
+
+    try:
+        snapshot = repository.get_account_intelligence_snapshot(snapshot_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return _account_intelligence_response(snapshot)
 
 
 @router.post(
@@ -662,6 +710,43 @@ def _capability_response(item) -> dict[str, Any]:
         "constraints": item.constraints_json,
         "reason_code": item.reason_code,
     }
+
+
+def _account_intelligence_response(snapshot) -> dict[str, Any]:
+    """序列化账号情报快照，不返回外部 API Token 或 Cookie 引用。"""
+
+    return {
+        "id": snapshot.id,
+        "platform": snapshot.platform,
+        "query": snapshot.query,
+        "status": snapshot.status,
+        "account": {
+            "id": snapshot.account_id,
+            "name": snapshot.account_name,
+            "profile_url": snapshot.profile_url,
+            "avatar_url": snapshot.avatar_url,
+            "description": snapshot.description,
+            "follower_count": snapshot.follower_count,
+            "work_count": snapshot.work_count,
+        },
+        "pinned_content": snapshot.pinned_content_json,
+        "top_liked_content": snapshot.top_liked_content_json,
+        "shop": snapshot.shop_json,
+        "products": snapshot.products_json,
+        "field_sources": snapshot.field_sources_json,
+        "sources": snapshot.source_records_json,
+        "missing_fields": snapshot.missing_fields,
+        "warnings": snapshot.warnings,
+        "observed_at": _iso_datetime(snapshot.observed_at),
+        "created_at": _iso_datetime(snapshot.created_at),
+    }
+
+
+def _iso_datetime(value: datetime) -> str:
+    """把 SQLite 丢失时区的时间按系统统一 UTC 语义序列化。"""
+
+    normalized = value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+    return normalized.isoformat()
 
 
 def _platform_response(repository: SQLAlchemyRepository) -> list[dict[str, Any]]:

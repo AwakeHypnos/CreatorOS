@@ -1,7 +1,7 @@
 """创建 PostgreSQL FTS 与 pgvector 混合检索 Schema。
 
 Revision ID: 0003
-Revises: 0002
+Revises: 0002_agent_runtime
 Create Date: 2026-09-03
 """
 
@@ -10,7 +10,7 @@ from alembic import op
 from creatoros.infrastructure.context_database import context_chunks
 
 revision = "0003"
-down_revision = "0002"
+down_revision = "0002_agent_runtime"
 branch_labels = None
 depends_on = None
 
